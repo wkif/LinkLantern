@@ -16,13 +16,7 @@ export const useSearch = () => {
   const MAX_HISTORY = 10
 
   // 搜索历史
-  const searchHistory = useState<string[]>('search:history', () => {
-    if (process.client) {
-      const stored = localStorage.getItem(HISTORY_KEY)
-      return stored ? JSON.parse(stored) : []
-    }
-    return []
-  })
+  const searchHistory = useLocalStorage<string[]>(HISTORY_KEY, [], { initOnMounted: true })
 
   // 引擎建议缓存
   const engineSuggestionsCache = useState<Record<string, { suggestions: string[]; timestamp: number }>>('search:engine_cache', () => ({}))
@@ -42,10 +36,6 @@ export const useSearch = () => {
     }
 
     searchHistory.value = history
-    
-    if (process.client) {
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(history))
-    }
   }
 
   /**
@@ -53,9 +43,6 @@ export const useSearch = () => {
    */
   const clearHistory = () => {
     searchHistory.value = []
-    if (process.client) {
-      localStorage.removeItem(HISTORY_KEY)
-    }
   }
 
   /**
@@ -63,9 +50,6 @@ export const useSearch = () => {
    */
   const removeFromHistory = (query: string) => {
     searchHistory.value = searchHistory.value.filter(item => item !== query)
-    if (process.client) {
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(searchHistory.value))
-    }
   }
 
   /**
@@ -113,7 +97,7 @@ export const useSearch = () => {
    */
   const getSuggestions = (
     query: string, 
-    links: any[] = [], 
+    links: readonly { title: string; description?: string; icon?: string; url: string; category?: string }[] = [],
     engine?: string,
     engineSuggestions: string[] = []
   ): SearchSuggestion[] => {
@@ -238,11 +222,6 @@ export const useSearch = () => {
     } finally {
       loadingHotSearches.value = false
     }
-  }
-
-  // 在客户端自动加载热门搜索
-  if (process.client && hotSearches.value.length === 0) {
-    fetchHotSearches()
   }
 
   return {

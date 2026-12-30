@@ -1,429 +1,133 @@
 <script setup lang="ts">
-definePageMeta({
-  middleware: 'auth',
-  layout: 'admin',
-})
+definePageMeta({ middleware: 'auth', layout: 'admin' })
 
-const { user, accessToken, refreshUserInfo } = useAuth()
+const { user, accessToken, updateProfile } = useAuth()
 const toast = useToast()
-
-// 表单数据
-const form = ref({
-  name: user.value?.name || '',
-  email: user.value?.email || '',
-  avatar: user.value?.avatar || '',
-})
-
-// 密码修改表单
-const passwordForm = ref({
-  currentPassword: '',
-  newPassword: '',
-  confirmPassword: '',
-})
-
-// 加载和保存状态
-const loading = ref(false)
+const name = ref('')
+const avatar = ref('')
 const savingProfile = ref(false)
 const savingPassword = ref(false)
-
-// 监听用户信息变化
-watch(user, (newUser) => {
-  if (newUser) {
-    form.value = {
-      name: newUser.name || '',
-      email: newUser.email || '',
-      avatar: newUser.avatar || '',
-    }
-  }
-}, { immediate: true })
-
-// 表单验证规则
-const validateEmail = (email: string) => {
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-  return emailRegex.test(email)
+const currentPassword = ref('')
+const newPassword = ref('')
+const confirmation = ref('')
+const profileChanged = computed(() => name.value !== (user.value?.name || '') || avatar.value !== (user.value?.avatar || ''))
+const resetProfile = () => {
+  name.value = user.value?.name || ''
+  avatar.value = user.value?.avatar || ''
 }
+watch(user, resetProfile, { immediate: true })
 
-const validatePassword = (password: string) => {
-  return password.length >= 8
-}
-
-// 保存个人信息
 const saveProfile = async () => {
-  // 验证
-  if (!form.value.email) {
-    toast.add({
-      title: '错误',
-      description: '邮箱不能为空',
-      color: 'error',
-    })
-    return
-  }
-
-  if (!validateEmail(form.value.email)) {
-    toast.add({
-      title: '错误',
-      description: '请输入有效的邮箱地址',
-      color: 'error',
-    })
-    return
-  }
-
+  if (savingProfile.value || !profileChanged.value) return
   savingProfile.value = true
-
-  try {
-    const response = await $fetch<any>('/api/auth/me', {
-      method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${accessToken.value}`,
-      },
-      body: {
-        name: form.value.name || undefined,
-        avatar: form.value.avatar || undefined,
-      },
-    })
-
-    if (response.success) {
-      // 刷新用户信息
-      await refreshUserInfo()
-      
-      toast.add({
-        title: '成功',
-        description: '个人信息已更新',
-        color: 'success',
-      })
-    }
-  } catch (error: any) {
-    console.error('更新失败:', error)
-    toast.add({
-      title: '更新失败',
-      description: error.data?.statusMessage || '请稍后重试',
-      color: 'error',
-    })
-  } finally {
-    savingProfile.value = false
-  }
+  const result = await updateProfile({ name: name.value.trim(), avatar: avatar.value.trim() })
+  savingProfile.value = false
+  if (result?.success) toast.add({ title: '个人信息已更新', color: 'success' })
+  else toast.add({ title: '资料保存失败', description: result?.message, color: 'error' })
 }
 
-// 修改密码
 const changePassword = async () => {
-  // 验证
-  if (!passwordForm.value.currentPassword) {
-    toast.add({
-      title: '错误',
-      description: '请输入当前密码',
-      color: 'error',
-    })
+  if (savingPassword.value) return
+  if (confirmation.value !== newPassword.value) {
+    toast.add({ title: '两次输入的新密码不一致', color: 'warning' })
     return
   }
-
-  if (!passwordForm.value.newPassword) {
-    toast.add({
-      title: '错误',
-      description: '请输入新密码',
-      color: 'error',
-    })
-    return
-  }
-
-  if (!validatePassword(passwordForm.value.newPassword)) {
-    toast.add({
-      title: '错误',
-      description: '新密码至少需要8个字符',
-      color: 'error',
-    })
-    return
-  }
-
-  if (passwordForm.value.newPassword !== passwordForm.value.confirmPassword) {
-    toast.add({
-      title: '错误',
-      description: '两次输入的新密码不一致',
-      color: 'error',
-    })
-    return
-  }
-
   savingPassword.value = true
-
   try {
-    const response = await $fetch<any>('/api/auth/password', {
+    await $fetch('/api/auth/password', {
       method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${accessToken.value}`,
-      },
-      body: {
-        currentPassword: passwordForm.value.currentPassword,
-        newPassword: passwordForm.value.newPassword,
-      },
+      headers: { Authorization: `Bearer ${accessToken.value}` },
+      body: { currentPassword: currentPassword.value, newPassword: newPassword.value },
     })
-
-    if (response.success) {
-      toast.add({
-        title: '成功',
-        description: '密码已更新',
-        color: 'success',
-      })
-
-      // 清空表单
-      passwordForm.value = {
-        currentPassword: '',
-        newPassword: '',
-        confirmPassword: '',
-      }
-    }
+    currentPassword.value = ''
+    newPassword.value = ''
+    confirmation.value = ''
+    toast.add({ title: '密码已更新', color: 'success' })
   } catch (error: any) {
-    console.error('修改密码失败:', error)
-    toast.add({
-      title: '修改失败',
-      description: error.data?.statusMessage || '请检查当前密码是否正确',
-      color: 'error',
-    })
+    toast.add({ title: '密码修改失败', description: error.data?.statusMessage || '请检查当前密码是否正确', color: 'error' })
   } finally {
     savingPassword.value = false
   }
 }
-
-// 取消编辑
-const cancelEdit = () => {
-  form.value = {
-    name: user.value?.name || '',
-    email: user.value?.email || '',
-    avatar: user.value?.avatar || '',
-  }
-}
-
-// 格式化日期
-const formatDate = (date: string) => {
-  return new Date(date).toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-}
+const formatDate = (date?: string) => date
+  ? new Date(date).toLocaleString('zh-CN', { dateStyle: 'long', timeStyle: 'short' })
+  : '暂无记录'
+const updatedAt = computed(() => {
+  const account = user.value
+  return account && 'updatedAt' in account && typeof account.updatedAt === 'string' ? account.updatedAt : undefined
+})
 </script>
 
 <template>
-  <div>
-    <!-- 页面标题 -->
-    <div class="mb-6">
-      <h1 class="text-3xl font-bold mb-2">个人信息</h1>
-      <p class="text-gray-600 dark:text-gray-400">
-        管理您的个人资料和账户设置
-      </p>
-    </div>
+  <div class="admin-page narrow">
+    <header class="admin-page-header">
+      <div class="flex min-w-0 items-center gap-4">
+        <UAvatar :src="avatar" :alt="name || user?.email || '我的账户'" size="2xl" />
+        <div class="min-w-0">
+          <h1 class="truncate">{{ name || '个人信息' }}</h1>
+          <p class="truncate">{{ user?.email }}</p>
+        </div>
+      </div>
+    </header>
 
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-      <!-- 用户头像卡片 -->
-      <UCard>
-        <div class="flex flex-col items-center text-center">
-          <UAvatar
-            :src="form.avatar"
-            :alt="form.name || form.email"
-            size="3xl"
-            class="mb-4"
-          >
-            <template v-if="!form.avatar">
-              {{ (form.name || form.email || 'U').charAt(0).toUpperCase() }}
-            </template>
-          </UAvatar>
-
-          <h3 class="text-xl font-semibold mb-1">
-            {{ form.name || '未设置用户名' }}
-          </h3>
-          <p class="text-sm text-gray-600 dark:text-gray-400 mb-4">
-            {{ form.email }}
-          </p>
-
-          <div class="w-full space-y-2 text-sm text-left">
-            <div class="flex items-center justify-between py-2 border-t border-gray-200 dark:border-gray-700">
-              <span class="text-gray-600 dark:text-gray-400">账户ID</span>
-              <span class="font-mono">{{ user?.id }}</span>
-            </div>
-            <div class="flex items-center justify-between py-2 border-t border-gray-200 dark:border-gray-700">
-              <span class="text-gray-600 dark:text-gray-400">注册时间</span>
-              <span>{{ formatDate(user?.createdAt || '') }}</span>
-            </div>
-            <div class="flex items-center justify-between py-2 border-t border-b border-gray-200 dark:border-gray-700">
-              <span class="text-gray-600 dark:text-gray-400">更新时间</span>
-              <span>{{ formatDate(user?.updatedAt || '') }}</span>
-            </div>
+    <section class="admin-group">
+      <h2><UIcon name="i-lucide-user-round" class="size-4" />基本信息</h2>
+      <form class="admin-panel" @submit.prevent="saveProfile">
+        <div class="admin-row stack">
+          <label for="profile-name">用户名</label>
+          <UInput id="profile-name" v-model="name" autocomplete="nickname" placeholder="输入常用的称呼，可留空" class="profile-input" />
+        </div>
+        <div class="admin-row stack">
+          <div><label for="profile-email">邮箱地址</label><p class="admin-description">用于登录，无法更改。</p></div>
+          <UInput id="profile-email" :model-value="user?.email" type="email" icon="i-lucide-lock-keyhole" disabled class="profile-input" />
+        </div>
+        <div class="admin-row stack">
+          <div><label for="profile-avatar">头像网址</label><p class="admin-description">填写可公开访问的图片链接。</p></div>
+          <UInput id="profile-avatar" v-model="avatar" placeholder="https://example.com/avatar.jpg" class="profile-input" />
+        </div>
+        <div class="admin-row">
+          <div class="ml-auto flex gap-2">
+            <UButton type="button" color="neutral" variant="ghost" :disabled="!profileChanged || savingProfile" @click="resetProfile">取消更改</UButton>
+            <UButton type="submit" :loading="savingProfile" :disabled="!profileChanged">保存资料</UButton>
           </div>
         </div>
-      </UCard>
+      </form>
+    </section>
 
-      <!-- 个人信息表单 -->
-      <div class="lg:col-span-2 space-y-6">
-        <!-- 基本信息 -->
-        <UCard>
-          <template #header>
-            <h2 class="text-lg font-semibold flex items-center gap-2">
-              <UIcon name="i-mdi-account-edit" />
-              基本信息
-            </h2>
-          </template>
+    <section class="admin-group">
+      <h2><UIcon name="i-lucide-key-round" class="size-4" />修改密码</h2>
+      <form class="admin-panel" @submit.prevent="changePassword">
+        <div class="admin-row stack">
+          <label for="profile-password">当前密码</label>
+          <UInput id="profile-password" v-model="currentPassword" type="password" autocomplete="current-password" required class="profile-input" />
+        </div>
+        <div class="admin-row stack">
+          <div><label for="profile-new-password">新密码</label><p class="admin-description">至少 8 个字符，避免与其他网站共用。</p></div>
+          <UInput id="profile-new-password" v-model="newPassword" type="password" autocomplete="new-password" :minlength="8" required class="profile-input" />
+        </div>
+        <div class="admin-row stack">
+          <label for="profile-confirmation">确认新密码</label>
+          <UInput id="profile-confirmation" v-model="confirmation" type="password" autocomplete="new-password" :minlength="8" required class="profile-input" />
+        </div>
+        <div class="admin-row">
+          <UButton type="submit" :loading="savingPassword" class="ml-auto">更新密码</UButton>
+        </div>
+      </form>
+    </section>
 
-          <form @submit.prevent="saveProfile" class="space-y-4">
-            <div>
-              <label class="block text-sm font-medium mb-2">用户名</label>
-              <UInput
-                v-model="form.name"
-                placeholder="请输入用户名"
-                size="lg"
-                icon="i-mdi-account"
-              />
-              <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                用于显示的名称，可以为空
-              </p>
-            </div>
-
-            <div>
-              <label class="block text-sm font-medium mb-2">邮箱地址</label>
-              <UInput
-                v-model="form.email"
-                type="email"
-                placeholder="your@email.com"
-                size="lg"
-                icon="i-mdi-email"
-                disabled
-              />
-              <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                邮箱地址不可修改
-              </p>
-            </div>
-
-            <div>
-              <label class="block text-sm font-medium mb-2">头像URL</label>
-              <UInput
-                v-model="form.avatar"
-                placeholder="https://example.com/avatar.jpg"
-                size="lg"
-                icon="i-mdi-image"
-              />
-              <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                请输入有效的图片链接
-              </p>
-            </div>
-
-            <div class="flex justify-end gap-2 pt-4">
-              <UButton
-                type="button"
-                @click="cancelEdit"
-              >
-                取消
-              </UButton>
-              <UButton
-                type="submit"
-                color="primary"
-                :loading="savingProfile"
-                :disabled="savingProfile"
-              >
-                保存更改
-              </UButton>
-            </div>
-          </form>
-        </UCard>
-
-        <!-- 修改密码 -->
-        <UCard>
-          <template #header>
-            <h2 class="text-lg font-semibold flex items-center gap-2">
-              <UIcon name="i-mdi-lock" />
-              修改密码
-            </h2>
-          </template>
-
-          <form @submit.prevent="changePassword" class="space-y-4">
-            <div>
-              <label class="block text-sm font-medium mb-2">当前密码</label>
-              <UInput
-                v-model="passwordForm.currentPassword"
-                type="password"
-                placeholder="请输入当前密码"
-                size="lg"
-                icon="i-mdi-lock"
-              />
-            </div>
-
-            <div>
-              <label class="block text-sm font-medium mb-2">新密码</label>
-              <UInput
-                v-model="passwordForm.newPassword"
-                type="password"
-                placeholder="请输入新密码（至少8个字符）"
-                size="lg"
-                icon="i-mdi-lock-plus"
-              />
-            </div>
-
-            <div>
-              <label class="block text-sm font-medium mb-2">确认新密码</label>
-              <UInput
-                v-model="passwordForm.confirmPassword"
-                type="password"
-                placeholder="请再次输入新密码"
-                size="lg"
-                icon="i-mdi-lock-check"
-              />
-            </div>
-
-            <div class="flex justify-end gap-2 pt-4">
-              <UButton
-                type="submit"
-                color="primary"
-                :loading="savingPassword"
-                :disabled="savingPassword"
-              >
-                修改密码
-              </UButton>
-            </div>
-          </form>
-        </UCard>
-
-        <!-- 账户安全提示 -->
-        <UCard>
-          <template #header>
-            <h2 class="text-lg font-semibold flex items-center gap-2">
-              <UIcon name="i-mdi-shield-check" />
-              安全提示
-            </h2>
-          </template>
-
-          <div class="space-y-3 text-sm">
-            <div class="flex items-start gap-3">
-              <UIcon name="i-mdi-check-circle" class="text-green-600 dark:text-green-400 text-lg flex-shrink-0 mt-0.5" />
-              <div>
-                <p class="font-medium mb-1">定期更换密码</p>
-                <p class="text-gray-600 dark:text-gray-400">
-                  建议每3个月更换一次密码，提高账户安全性
-                </p>
-              </div>
-            </div>
-
-            <div class="flex items-start gap-3">
-              <UIcon name="i-mdi-check-circle" class="text-green-600 dark:text-green-400 text-lg flex-shrink-0 mt-0.5" />
-              <div>
-                <p class="font-medium mb-1">使用强密码</p>
-                <p class="text-gray-600 dark:text-gray-400">
-                  密码应包含大小写字母、数字和特殊字符
-                </p>
-              </div>
-            </div>
-
-            <div class="flex items-start gap-3">
-              <UIcon name="i-mdi-check-circle" class="text-green-600 dark:text-green-400 text-lg flex-shrink-0 mt-0.5" />
-              <div>
-                <p class="font-medium mb-1">保护账户信息</p>
-                <p class="text-gray-600 dark:text-gray-400">
-                  不要与他人分享您的密码和登录信息
-                </p>
-              </div>
-            </div>
-          </div>
-        </UCard>
-      </div>
-    </div>
+    <section class="admin-group">
+      <h2><UIcon name="i-lucide-history" class="size-4" />账户记录</h2>
+      <dl class="admin-panel">
+        <div class="admin-row"><dt>账户 ID</dt><dd class="font-mono">{{ user?.id }}</dd></div>
+        <div class="admin-row"><dt>注册时间</dt><dd>{{ formatDate(user?.createdAt) }}</dd></div>
+        <div class="admin-row"><dt>更新时间</dt><dd>{{ formatDate(updatedAt) }}</dd></div>
+      </dl>
+    </section>
   </div>
 </template>
 
+<style scoped>
+label { font-weight: 500; }
+dd { text-align: right; color: var(--ll-muted); font-variant-numeric: tabular-nums; }
+@media (min-width: 768px) { .profile-input { width: 52%; } }
+</style>

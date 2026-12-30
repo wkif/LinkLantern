@@ -47,6 +47,7 @@ export const useLinks = () => {
   const loading = ref(false)
   const loadingPublic = ref(false)
   const error = ref<string | null>(null)
+  const publicError = ref<string | null>(null)
 
   /**
    * 获取链接列表
@@ -230,6 +231,7 @@ export const useLinks = () => {
     category?: string
   }) => {
     loadingPublic.value = true
+    publicError.value = null
 
     try {
       const query = new URLSearchParams()
@@ -239,11 +241,11 @@ export const useLinks = () => {
 
       const response = await $fetch<any>(`/api/links/public?${query}`)
 
-      if (response.success) {
-        publicLinks.value = response.data
-      }
-    } catch (err: any) {
+      if (!response.success) throw new Error('获取公开链接失败')
+      publicLinks.value = response.data
+    } catch (err) {
       console.error('获取公开链接失败:', err)
+      publicError.value = '暂时无法加载公开链接，请稍后重试。'
       publicLinks.value = []
     } finally {
       loadingPublic.value = false
@@ -324,6 +326,7 @@ export const useLinks = () => {
     pagination: readonly(pagination),
     loading: readonly(loading),
     loadingPublic: readonly(loadingPublic),
+    publicError: readonly(publicError),
     error: readonly(error),
     categories,
     fetchLinks,

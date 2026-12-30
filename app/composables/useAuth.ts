@@ -3,8 +3,6 @@
  * 处理用户登录、注册、登出等操作
  */
 
-import type { Ref } from 'vue'
-
 // 用户信息类型
 export interface User {
   id: number
@@ -35,36 +33,24 @@ export interface RegisterForm {
 }
 
 export const useAuth = () => {
-  // 用户信息（从 localStorage 恢复）
-  const user = useState<User | null>('auth:user', () => {
-    if (process.client) {
-      const stored = localStorage.getItem('user')
-      if (stored) {
-        try {
-          return JSON.parse(stored)
-        } catch (e) {
-          console.error('[Auth] Failed to parse stored user:', e)
-          localStorage.removeItem('user')
-        }
-      }
-    }
-    return null
-  })
+  const user = useState<User | null>('auth:user', () => null)
+  const accessToken = useState<string | null>('auth:token', () => null)
+  const refreshToken = useState<string | null>('auth:refreshToken', () => null)
 
-  // Token（从 localStorage 恢复）
-  const accessToken = useState<string | null>('auth:token', () => {
-    if (process.client) {
-      return localStorage.getItem('accessToken')
+  const restoreSession = () => {
+    const stored = localStorage.getItem('user')
+    const token = localStorage.getItem('accessToken')
+    if (!stored || !token) return
+    try {
+      user.value = JSON.parse(stored)
+    } catch {
+      logout()
+      return
     }
-    return null
-  })
-
-  const refreshToken = useState<string | null>('auth:refreshToken', () => {
-    if (process.client) {
-      return localStorage.getItem('refreshToken')
-    }
-    return null
-  })
+    accessToken.value = token
+    refreshToken.value = localStorage.getItem('refreshToken')
+    return fetchCurrentUser()
+  }
 
   // 是否已登录
   const isLoggedIn = computed(() => {
@@ -193,6 +179,7 @@ export const useAuth = () => {
         },
       })
 
+      if (refreshToken.value !== token) return false
       if (response.success) {
         // 保存新的 token
         accessToken.value = response.data.tokens.accessToken
@@ -254,7 +241,7 @@ export const useAuth = () => {
         },
       })
 
-      if (response.success) {
+      if (response.success && accessToken.value === token) {
         user.value = response.data
         if (process.client) {
           localStorage.setItem('user', JSON.stringify(response.data))
@@ -493,6 +480,7 @@ export const useAuth = () => {
     loading: readonly(loading),
 
     // 方法
+    restoreSession,
     login,
     register,
     logout,

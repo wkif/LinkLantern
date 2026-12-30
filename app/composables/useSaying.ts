@@ -1,51 +1,38 @@
-/**
- * 一言功能 Composable
- * 处理随机语录的获取和管理
- */
+import { sayingSources } from '#shared/saying'
 
 export const useSaying = () => {
-  // 一言内容
-  const saying = useState<string>('saying', () => '')
-  
-  // 加载状态
-  const loading = useState<boolean>('saying:loading', () => false)
+  const preferred = useLocalStorage<string>('lantern:saying-source', sayingSources[0].id, { initOnMounted: true })
+  const source = computed(() => sayingSources.find(item => item.id === preferred.value) ?? sayingSources[0])
+  const toast = useToast()
+  const quote = useState<{ text: string; author: string | null; work: string; source: string }>('saying')
+  const saying = computed(() => quote.value?.source === source.value.id ? quote.value : undefined)
+  const loading = ref(false)
+  let request: AbortController | undefined
 
-  /**
-   * 获取一言
-   */
-  const fetchSaying = async (): Promise<void> => {
+  async function fetchSaying() {
+    request?.abort()
+    request = new AbortController()
+    const { signal } = request
     loading.value = true
     try {
-      const response = await $fetch<{ success: boolean; data: { text: string } }>('/api/saying')
-      if (response.success && response.data?.text) {
-        saying.value = response.data.text
-      } else {
-        saying.value = ''
+      const { data } = await $fetch('/api/saying', { query: { source: source.value.id }, signal, retry: 0 })
+      if (signal.aborted) return
+      if (saying.value?.text === data.text) {
+        toast.add({ title: '这次抽到了同一句，再试一次吧', color: 'neutral' })
       }
-    } catch (error) {
-      console.error('获取一言失败:', error)
-      // 静默失败，不显示错误提示
-      saying.value = ''
+      quote.value = data
+    } catch {
+      if (!signal.aborted && saying.value) toast.add({ title: '刷新失败，已保留原句', color: 'warning' })
     } finally {
-      loading.value = false
+      if (!signal.aborted) loading.value = false
     }
   }
 
-  /**
-   * 清除一言
-   */
-  const clearSaying = () => {
-    saying.value = ''
-  }
+  onMounted(() => {
+    if (!saying.value) fetchSaying()
+    watch(source, fetchSaying)
+  })
+  onUnmounted(() => request?.abort())
 
-  return {
-    // 状态
-    saying: readonly(saying),
-    loading: readonly(loading),
-
-    // 方法
-    fetchSaying,
-    clearSaying,
-  }
+  return { saying, loading, fetchSaying, source, preferred }
 }
-

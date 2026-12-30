@@ -1,21 +1,26 @@
 <script setup lang="ts">
-const colorMode = useColorMode()
-
-// 切换颜色模式
-const toggleColorMode = () => {
-  colorMode.preference = colorMode.value === 'dark' ? 'light' : 'dark'
-}
-
-// 获取当前图标
-const icon = computed(() => {
-  return colorMode.value === 'dark' ? 'i-mdi-weather-night' : 'i-mdi-weather-sunny'
-})
-
+const mode = useColorMode()
+const choices = [
+  { value: 'light', label: '浅色', icon: 'i-lucide-sun' },
+  { value: 'dark', label: '深色', icon: 'i-lucide-moon' },
+  { value: 'system', label: '跟随系统', icon: 'i-lucide-monitor' },
+]
+const items = computed(() => choices.map(choice => ({
+  ...choice, type: 'checkbox' as const, checked: mode.preference === choice.value,
+  onSelect: () => { mode.preference = choice.value },
+})))
 </script>
 
 <template>
-  <UButton :icon="icon" size="lg" variant="ghost" :aria-label="colorMode.value === 'dark' ? '切换到浅色模式' : '切换到深色模式'"
-    @click="toggleColorMode" class="min-h-11 transition-colors duration-200 btn-accent">
-    <span class="hidden sm:inline">深色模式</span>
-  </UButton>
+  <UDropdownMenu :items="items" :content="{ align: 'end' }">
+    <button type="button" class="appearance" title="外观模式" aria-label="外观模式">
+      <UIcon name="i-lucide-sun" class="size-5 dark:hidden" />
+      <UIcon name="i-lucide-moon" class="hidden size-5 dark:inline-block" />
+    </button>
+  </UDropdownMenu>
 </template>
+
+<style scoped>
+.appearance { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; transition: background var(--ll-ease); }
+.appearance:hover { background: color-mix(in oklch, currentColor 9%, transparent); }
+</style>

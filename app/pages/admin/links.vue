@@ -1,1033 +1,317 @@
 <script setup lang="ts">
 import type { Link } from '~/composables/useLinks'
 
-definePageMeta({
-  middleware: 'auth',
-  layout: 'admin',
-})
+definePageMeta({ middleware: 'auth', layout: 'admin' })
 
-const { links, pagination, loading, fetchLinks, createLink, updateLink, deleteLink } = useLinks()
+const { links, categories, error, fetchLinks, createLink, updateLink, deleteLink } = useLinks()
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
-
-// 分页和筛选参数
+const loading = ref(true)
 const currentPage = ref(1)
-const pageSize = ref(10)
+const pageSize = 10
 const searchQuery = ref('')
-const selectedCategory = ref<string>('')
-const sortBy = ref<'createdAt' | 'clicks' | 'title'>('createdAt')
-const sortOrder = ref<'asc' | 'desc'>('desc')
+const selectedCategory = ref<string>()
+type SortField = 'createdAt' | 'clicks' | 'title'
+const sortOptions: { label: string; value: SortField }[] = [
+  { label: '创建时间', value: 'createdAt' },
+  { label: '点击量', value: 'clicks' },
+  { label: '标题', value: 'title' },
+]
+const sortBy = ref<SortField>('createdAt')
+const ascending = ref(false)
+const titleOrder = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
+const dateFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' })
 
-// 加载数据
+// 一份全量收藏同时用于分类选择和本地检索，切换筛选时不重复请求。
 const loadLinks = async () => {
-  await fetchLinks({
-    page: currentPage.value,
-    pageSize: pageSize.value,
-    search: searchQuery.value || undefined,
-    category: selectedCategory.value && selectedCategory.value !== '全部分类' ? selectedCategory.value : undefined,
-    sortBy: sortBy.value,
-    sortOrder: sortOrder.value,
-  })
+  loading.value = true
+  await fetchLinks({ all: true })
+  loading.value = false
+  if (error.value) return
+  if (selectedCategory.value && !categories.value.includes(selectedCategory.value)) selectedCategory.value = undefined
+  currentPage.value = Math.min(currentPage.value, Math.ceil(results.value.length / pageSize) || 1)
+}
+const sortedLinks = computed(() => {
+  const field = sortBy.value
+  const direction = ascending.value ? 1 : -1
+  if (field === 'createdAt') return ascending.value ? [...links.value].reverse() : links.value
+  return [...links.value].sort((a, b) => direction * (field === 'clicks' ? a.clicks - b.clicks : titleOrder.compare(a.title, b.title)))
+})
+const hasFilters = computed(() => !!(searchQuery.value.trim() || selectedCategory.value))
+const results = computed(() => {
+  if (!hasFilters.value) return sortedLinks.value
+  const term = searchQuery.value.trim().toLowerCase()
+  const category = selectedCategory.value
+  return sortedLinks.value.filter(link => (!category || link.category === category) && (
+    !term || link.title.toLowerCase().includes(term) || link.url.toLowerCase().includes(term) || link.description?.toLowerCase().includes(term)
+  ))
+})
+const pageLinks = computed(() => results.value.slice((currentPage.value - 1) * pageSize, currentPage.value * pageSize))
+const clearFilters = () => {
+  searchQuery.value = ''
+  selectedCategory.value = undefined
+}
+watch([searchQuery, selectedCategory, sortBy, ascending], () => { currentPage.value = 1 })
+
+const editorOpen = ref(false)
+const editing = ref<Link | null>(null)
+const saving = ref(false)
+const customCategory = ref(false)
+const blankLink = () => ({ url: '', title: '', description: '', icon: '', category: '', isPublic: false })
+const form = ref(blankLink())
+const openEditor = (link?: Link) => {
+  editing.value = link || null
+  form.value = link
+    ? { url: link.url, title: link.title, description: link.description || '', icon: link.icon || '', category: link.category || '', isPublic: link.isPublic }
+    : blankLink()
+  customCategory.value = false
+  editorOpen.value = true
 }
 
-// 初始加载
-onMounted(async () => {
-  await loadLinks()
-  
-  // 如果URL中有action=add参数，自动打开添加对话框
-  if (route.query.action === 'add') {
-    showAddModal.value = true
-    // 清除URL参数
-    router.replace({ query: {} })
+onMounted(loadLinks)
+watch(() => route.query.action, (action) => {
+  if (import.meta.client && action === 'add') {
+    openEditor()
+    router.replace({ query: { ...route.query, action: undefined } })
   }
-})
+}, { immediate: true })
 
-// 监听筛选和排序变化，重新加载数据
-watch([searchQuery, selectedCategory, sortBy, sortOrder], () => {
-  currentPage.value = 1 // 重置到第一页
-  loadLinks()
-})
-
-// 监听分页变化
-watch(currentPage, () => {
-  loadLinks()
-})
-
-// 分类列表 - 需要从所有链接中获取，不受分页影响
-const allCategories = ref<string[]>([])
-
-// 获取所有分类（独立请求，不分页）
-const fetchAllCategories = async () => {
-  // 获取所有链接数据以获取分类列表
-  const { fetchLinks } = useLinks()
-  const response = await $fetch<any>('/api/links?all=true', {
-    headers: {
-      Authorization: `Bearer ${useAuth().accessToken.value}`,
-    },
-  })
-  
-  if (response.success && response.data) {
-    const categories = new Set<string>()
-    response.data.forEach((link: any) => {
-      if (link.category) categories.add(link.category)
-    })
-    allCategories.value = Array.from(categories).sort()
-  }
-}
-
-// 初始加载所有分类
-onMounted(() => {
-  fetchAllCategories()
-})
-
-// 分类选项（用于下拉菜单）
-const categoryOptions = computed(() => {
-  return [
-    '全部分类',
-    ...allCategories.value
-  ]
-})
-
-// 表单分类选项（用于新建/编辑表单）
-const formCategoryOptions = computed(() => {
-  return allCategories.value
-})
-
-// 是否显示自定义分类输入框
-const showCustomCategory = ref(false)
-
-// 过滤和排序后的链接 - 现在由后端处理，直接使用返回的数据
-const filteredLinks = computed(() => {
-  return links.value
-})
-
-// 自动获取图标
 const fetchingIcon = ref(false)
-const fetchIconFromUrl = async () => {
-  if (!form.value.url) {
-    toast.add({
-      title: '提示',
-      description: '请先填写 URL',
-      color: 'warning',
-    })
-    return
-  }
-
-  // 验证 URL 格式
+const fetchIconFromUrl = () => {
+  const source = form.value
+  const originalUrl = source.url
   let url: URL
   try {
-    url = new URL(form.value.url)
-  } catch (error) {
-    toast.add({
-      title: '错误',
-      description: 'URL 格式不正确',
-      color: 'error',
-    })
+    url = new URL(originalUrl)
+  } catch {
+    toast.add({ title: '请先填写有效的网址', color: 'warning' })
     return
   }
-
+  const icon = new Image()
   fetchingIcon.value = true
-  
-  try {
-    // 方法1: 使用 Google Favicon 服务（最可靠）
-    const domain = url.hostname
-    const googleFaviconUrl = `https://www.google.com/s2/favicons?domain=${domain}&sz=128`
-    
-    // 测试图标是否可访问
-    const img = new Image()
-    img.onload = () => {
-      form.value.icon = googleFaviconUrl
-      toast.add({
-        title: '成功',
-        description: '图标已自动获取',
-        color: 'success',
-      })
-      fetchingIcon.value = false
-    }
-    img.onerror = () => {
-      // 如果 Google 服务失败，尝试使用 favicon.ico
-      const fallbackUrl = `${url.protocol}//${url.hostname}/favicon.ico`
-      form.value.icon = fallbackUrl
-      toast.add({
-        title: '提示',
-        description: '已使用默认图标路径，请检查是否正确显示',
-        color: 'warning',
-      })
-      fetchingIcon.value = false
-    }
-    img.src = googleFaviconUrl
-  } catch (error) {
-    toast.add({
-      title: '失败',
-      description: '无法获取网站图标',
-      color: 'error',
-    })
+  const finish = (loaded: boolean) => {
     fetchingIcon.value = false
+    if (!editorOpen.value || form.value !== source || source.url !== originalUrl) return
+    source.icon = loaded ? icon.src : `${url.origin}/favicon.ico`
+    toast.add({ title: loaded ? '已获取网站图标' : '已使用网站默认图标路径，请检查预览', color: loaded ? 'success' : 'warning' })
   }
+  icon.onload = () => finish(true)
+  icon.onerror = () => finish(false)
+  icon.src = `https://www.google.com/s2/favicons?domain=${url.hostname}&sz=128`
 }
-
-// 模态框状态
-const showAddModal = ref(false)
-const showEditModal = ref(false)
-const showDeleteModal = ref(false)
-const currentLink = ref<Link | null>(null)
-
-// 表单数据
-const form = ref({
-  url: '',
-  title: '',
-  description: '',
-  icon: '',
-  category: '',
-  isPublic: false,
-})
-
-// 重置表单
-const resetForm = () => {
-  form.value = {
-    url: '',
-    title: '',
-    description: '',
-    icon: '',
-    category: '',
-    isPublic: false,
+const saveLink = async () => {
+  if (saving.value) return
+  if (!form.value.title.trim()) {
+    toast.add({ title: '请输入链接标题', color: 'warning' })
+    return
   }
-}
-
-// 打开添加模态框
-const openAddModal = () => {
-  resetForm()
-  showCustomCategory.value = false
-  showAddModal.value = true
-}
-
-// 打开编辑模态框
-const openEditModal = (link: Link) => {
-  currentLink.value = link
-  form.value = {
-    url: link.url,
-    title: link.title,
-    description: link.description || '',
-    icon: link.icon || '',
-    category: link.category || '',
-    isPublic: link.isPublic,
+  saving.value = true
+  const data = { ...form.value, title: form.value.title.trim(), category: form.value.category.trim() }
+  const result = editing.value ? await updateLink(editing.value.id, data) : await createLink(data)
+  saving.value = false
+  if (!result?.success) {
+    toast.add({ title: result?.message || '链接保存失败', color: 'error' })
+    return
   }
-  // 如果当前分类不在列表中，显示自定义输入框
-  showCustomCategory.value = !!link.category && !allCategories.value.includes(link.category)
-  showEditModal.value = true
-}
-
-// 打开删除确认框
-const openDeleteModal = (link: Link) => {
-  currentLink.value = link
-  showDeleteModal.value = true
-}
-
-// 处理导入成功
-const handleImportSuccess = async () => {
-  // 重新加载链接列表
+  editorOpen.value = false
+  if (!editing.value) currentPage.value = 1
+  toast.add({ title: editing.value ? '链接已更新' : '链接已添加', color: 'success' })
   await loadLinks()
-  // 重新加载分类列表
-  await fetchAllCategories()
-  
-  toast.add({
-    title: '提示',
-    description: '书签导入成功，数据已刷新',
-    color: 'success',
-  })
 }
 
-// 添加链接
-const saving = ref(false)
-const handleAdd = async () => {
-  if (!form.value.url || !form.value.title) {
-    toast.add({
-      title: '错误',
-      description: 'URL 和标题不能为空',
-      color: 'error',
-    })
-    return
-  }
-
-  saving.value = true
-  const result = await createLink({
-    url: form.value.url,
-    title: form.value.title,
-    description: form.value.description || undefined,
-    icon: form.value.icon || undefined,
-    category: form.value.category || undefined,
-    isPublic: form.value.isPublic,
-  })
-  saving.value = false
-
-  if (result?.success) {
-    toast.add({
-      title: '成功',
-      description: '链接已添加',
-      color: 'success',
-    })
-    showAddModal.value = false
-    resetForm()
-    // 重新加载当前页数据
-    await loadLinks()
-  } else {
-    toast.add({
-      title: '失败',
-      description: result?.message || '添加失败',
-      color: 'error',
-    })
-  }
-}
-
-// 更新链接
-const handleUpdate = async () => {
-  if (!currentLink.value || !form.value.url || !form.value.title) {
-    toast.add({
-      title: '错误',
-      description: 'URL 和标题不能为空',
-      color: 'error',
-    })
-    return
-  }
-
-  saving.value = true
-  const result = await updateLink(currentLink.value.id, {
-    url: form.value.url,
-    title: form.value.title,
-    description: form.value.description || undefined,
-    icon: form.value.icon || undefined,
-    category: form.value.category || undefined,
-    isPublic: form.value.isPublic,
-  })
-  saving.value = false
-
-  if (result?.success) {
-    toast.add({
-      title: '成功',
-      description: '链接已更新',
-      color: 'success',
-    })
-    showEditModal.value = false
-    currentLink.value = null
-    // 重新加载当前页数据
-    await loadLinks()
-  } else {
-    toast.add({
-      title: '失败',
-      description: result?.message || '更新失败',
-      color: 'error',
-    })
-  }
-}
-
-// 删除链接
+const deleteOpen = ref(false)
 const deleting = ref(false)
-const handleDelete = async () => {
-  if (!currentLink.value) return
-
+const pendingDelete = ref<Link | null>(null)
+const confirmDelete = async () => {
+  if (!pendingDelete.value || deleting.value) return
   deleting.value = true
-  const result = await deleteLink(currentLink.value.id)
+  const result = await deleteLink(pendingDelete.value.id)
   deleting.value = false
-
-  if (result?.success) {
-    toast.add({
-      title: '成功',
-      description: '链接已删除',
-      color: 'success',
-    })
-    showDeleteModal.value = false
-    currentLink.value = null
-    // 重新加载当前页数据
-    await loadLinks()
-  } else {
-    toast.add({
-      title: '失败',
-      description: result?.message || '删除失败',
-      color: 'error',
-    })
+  if (!result?.success) {
+    toast.add({ title: result?.message || '链接删除失败', color: 'error' })
+    return
   }
-}
-
-// 格式化日期
-const formatDate = (date: string) => {
-  return new Date(date).toLocaleDateString('zh-CN')
+  deleteOpen.value = false
+  toast.add({ title: '链接已删除', color: 'success' })
+  await loadLinks()
 }
 </script>
 
 <template>
-  <div>
-    <!-- 页面标题和操作 -->
-    <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-6">
-      <div>
-        <h1 class="text-3xl font-bold mb-2">链接管理</h1>
-        <p class="text-gray-600 dark:text-gray-400">
-          共 {{ links.length }} 个链接，{{ filteredLinks.length }} 个结果
-        </p>
+  <div class="admin-page library">
+    <header class="admin-page-header">
+      <div class="flex items-baseline gap-3">
+        <h1>链接管理</h1>
+        <span v-if="!loading && !error" class="admin-description tabular-nums" aria-live="polite">{{ hasFilters ? `匹配 ${results.length} 条` : `共 ${links.length} 条` }}</span>
       </div>
+      <div class="flex items-center gap-2">
+        <ImportBookmarks @success="loadLinks" />
+        <UButton icon="i-lucide-plus" @click="openEditor()">添加链接</UButton>
+      </div>
+    </header>
 
-      <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
-        <!-- 导入书签按钮 -->
-        <ImportBookmarks @success="handleImportSuccess" />
-        
-        <!-- 添加链接按钮 -->
-        <UButton
-          color="primary"
-          icon="i-mdi-plus"
-          size="lg"
-          class="justify-center"
-          @click="openAddModal"
-        >
-          添加链接
-        </UButton>
+    <section class="toolbar" aria-label="搜索与筛选链接">
+      <UInput v-model="searchQuery" icon="i-lucide-search" aria-label="搜索链接" placeholder="搜索标题、网址或描述" class="search-field" :ui="{ trailing: 'pointer-events-auto' }">
+        <template v-if="searchQuery" #trailing>
+          <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-x" aria-label="清空搜索" @click="searchQuery = ''" />
+        </template>
+      </UInput>
+      <USelectMenu v-model="selectedCategory" :items="categories" clear aria-label="按分类筛选" placeholder="全部分类" icon="i-lucide-folder" class="min-w-0" :search-input="{ placeholder: '查找分类' }" />
+      <USelect v-model="sortBy" :items="sortOptions" aria-label="排序字段" class="min-w-0" />
+      <UButton color="neutral" variant="outline" :icon="ascending ? 'i-lucide-arrow-up-narrow-wide' : 'i-lucide-arrow-down-wide-narrow'" :aria-label="ascending ? '当前升序，切换到降序' : '当前降序，切换到升序'" :title="ascending ? '升序' : '降序'" @click="ascending = !ascending" />
+    </section>
+
+    <div v-if="loading" class="admin-panel divide-y divide-[var(--ll-line)]" role="status" aria-label="正在加载链接">
+      <div v-for="n in 5" :key="n" class="flex items-center gap-3 px-5 py-4">
+        <USkeleton class="size-8 rounded-lg" /><div class="flex-1 space-y-2"><USkeleton class="h-3 w-1/4" /><USkeleton class="h-2 w-1/2" /></div>
       </div>
     </div>
-
-    <!-- 搜索和筛选 -->
-    <UCard class="mb-6">
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <!-- 搜索 -->
-        <div class="md:col-span-2">
-          <UInput
-            v-model="searchQuery"
-            placeholder="搜索标题、URL或描述..."
-            icon="i-mdi-magnify"
-            size="lg"
-            clearable
-          />
-        </div>
-
-        <!-- 分类筛选 -->
-        <USelectMenu
-          v-model="selectedCategory"
-          :items="categoryOptions"
-          placeholder="全部分类"
-          size="lg"
-        >
-          <UButton
-            icon="i-mdi-tag"
-            :label="selectedCategory || '全部分类'"
-            trailing-icon="i-mdi-chevron-down"
-            color="neutral"
-            variant="outline"
-            size="lg"
-            block
-          />
-        </USelectMenu>
-      </div>
-
-      <!-- 排序栏 -->
-      <div class="flex flex-col gap-3 mt-4 pt-4 border-t border-gray-200 dark:border-gray-700 sm:flex-row sm:items-center sm:justify-between">
-        <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
-          <span class="text-sm text-gray-600 dark:text-gray-400">排序方式：</span>
-          <div class="flex flex-wrap items-center gap-2">
-            <UButton
-              :variant="sortBy === 'createdAt' ? 'solid' : 'ghost'"
-              :color="sortBy === 'createdAt' ? 'primary' : 'neutral'"
-              size="sm"
-              @click="sortBy = 'createdAt'"
-            >
-              创建时间
-            </UButton>
-            <UButton
-              :variant="sortBy === 'clicks' ? 'solid' : 'ghost'"
-              :color="sortBy === 'clicks' ? 'primary' : 'neutral'"
-              size="sm"
-              @click="sortBy = 'clicks'"
-            >
-              点击量
-            </UButton>
-            <UButton
-              :variant="sortBy === 'title' ? 'solid' : 'ghost'"
-              :color="sortBy === 'title' ? 'primary' : 'neutral'"
-              size="sm"
-              @click="sortBy = 'title'"
-            >
-              标题
-            </UButton>
-          </div>
-        </div>
-
-        <UButton
-          :icon="sortOrder === 'asc' ? 'i-mdi-sort-ascending' : 'i-mdi-sort-descending'"
-          size="sm"
-          class="justify-center sm:justify-start"
-          @click="sortOrder = sortOrder === 'asc' ? 'desc' : 'asc'"
-        >
-          {{ sortOrder === 'asc' ? '升序' : '降序' }}
-        </UButton>
-      </div>
-    </UCard>
-
-    <!-- 加载状态 -->
-    <div v-if="loading" class="text-center py-12">
-      <UIcon name="i-mdi-loading" class="animate-spin text-4xl text-primary" />
-      <p class="mt-4 text-gray-600 dark:text-gray-400">加载中...</p>
+    <div v-else-if="error" class="admin-panel admin-empty" role="alert">
+      <UIcon name="i-lucide-cloud-off" /><h2 class="font-medium">{{ error }}</h2>
+      <UButton color="neutral" variant="outline" @click="loadLinks">重新加载</UButton>
     </div>
-
-    <!-- 空状态 -->
-    <div v-else-if="filteredLinks.length === 0" class="text-center py-12">
-      <div class="inline-block p-4 bg-gray-100 dark:bg-gray-800 rounded-full mb-4">
-        <UIcon name="i-mdi-link-variant-off" class="text-5xl text-gray-400" />
-      </div>
-      <h3 class="text-xl font-semibold mb-2">
-        {{ searchQuery || (selectedCategory && selectedCategory !== '全部分类') ? '没有找到链接' : '还没有链接' }}
-      </h3>
-      <p class="text-gray-600 dark:text-gray-400 mb-6">
-        {{ searchQuery || (selectedCategory && selectedCategory !== '全部分类') ? '尝试调整筛选条件' : '开始添加您的第一个链接吧' }}
-      </p>
-      <UButton v-if="!searchQuery && (!selectedCategory || selectedCategory === '全部分类')" color="primary" icon="i-mdi-plus" @click="openAddModal">
-        添加链接
-      </UButton>
+    <div v-else-if="!results.length" class="admin-panel admin-empty">
+      <UIcon :name="hasFilters ? 'i-lucide-search-x' : 'i-lucide-bookmark-plus'" />
+      <h2 class="font-semibold">{{ hasFilters ? '没有匹配的链接' : '收藏第一个网站' }}</h2>
+      <p class="admin-description">{{ hasFilters ? '换个关键词，或查看其他分类。' : '添加常用网址，或从浏览器导入已有书签。' }}</p>
+      <UButton v-if="hasFilters" color="neutral" variant="outline" @click="clearFilters">清除筛选</UButton>
+      <UButton v-else icon="i-lucide-plus" variant="soft" @click="openEditor()">添加链接</UButton>
     </div>
-
-    <!-- 链接列表 - 表格样式 -->
-    <UCard v-else>
-      <div class="overflow-x-auto">
-        <table class="w-full">
-          <thead>
-            <tr class="border-b border-gray-200 dark:border-gray-700">
-              <th class="text-left py-3 px-4 font-semibold text-sm text-gray-700 dark:text-gray-300">
-                图标
-              </th>
-              <th class="text-left py-3 px-4 font-semibold text-sm text-gray-700 dark:text-gray-300">
-                标题 & URL
-              </th>
-              <th class="text-left py-3 px-4 font-semibold text-sm text-gray-700 dark:text-gray-300">
-                分类
-              </th>
-              <th class="text-left py-3 px-4 font-semibold text-sm text-gray-700 dark:text-gray-300">
-                点击量
-              </th>
-              <th class="text-left py-3 px-4 font-semibold text-sm text-gray-700 dark:text-gray-300">
-                状态
-              </th>
-              <th class="text-left py-3 px-4 font-semibold text-sm text-gray-700 dark:text-gray-300">
-                创建时间
-              </th>
-              <th class="text-right py-3 px-4 font-semibold text-sm text-gray-700 dark:text-gray-300">
-                操作
-              </th>
-            </tr>
-          </thead>
+    <template v-else>
+      <div class="admin-panel">
+        <table class="link-table">
+          <caption class="sr-only">收藏链接、分类、点击量、可见性与创建时间</caption>
+          <thead><tr>
+            <th scope="col">链接</th><th scope="col">分类</th><th scope="col">点击量</th>
+            <th scope="col">可见性</th><th scope="col">创建时间</th><th scope="col" class="text-right">操作</th>
+          </tr></thead>
           <tbody>
-            <tr
-              v-for="link in filteredLinks"
-              :key="link.id"
-              class="border-b border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors"
-            >
-              <!-- 图标 -->
-              <td class="py-3 px-4">
-                <div class="w-10 h-10 bg-gradient-to-br from-primary-100 to-accent-100 dark:from-primary-900/50 dark:to-accent-950 rounded-lg flex items-center justify-center">
-                  <img
-                    v-if="link.icon"
-                    :src="link.icon"
-                    :alt="link.title"
-                    class="w-6 h-6 rounded"
-                    @error="(e) => (e.target as HTMLImageElement).style.display = 'none'"
-                  />
-                  <UIcon v-else name="i-mdi-web" class="text-xl text-primary-600 dark:text-primary-300" />
-                </div>
-              </td>
-
-              <!-- 标题 & URL -->
-              <td class="py-3 px-4 max-w-md">
-                <div class="flex flex-col gap-1">
-                  <span class="font-medium text-gray-900 dark:text-gray-100 truncate">
-                    {{ link.title }}
+            <tr v-for="link in pageLinks" :key="link.id">
+              <td class="site">
+                <a :href="link.url" target="_blank" rel="noopener noreferrer" class="flex min-w-0 items-center gap-3" :title="link.title">
+                  <UAvatar :src="link.icon || undefined" icon="i-lucide-globe" size="md" class="rounded-lg bg-[var(--ll-subtle)]" :ui="{ image: 'rounded-lg object-contain p-1.5' }" />
+                  <span class="min-w-0">
+                    <span class="block truncate text-sm font-medium">{{ link.title }}</span>
+                    <span class="link-details"><span class="truncate">{{ link.url }}</span><span v-if="link.description" class="truncate" :title="link.description">{{ link.description }}</span></span>
                   </span>
-                  <a
-                    :href="link.url"
-                    target="_blank"
-                    class="text-xs text-primary-600 dark:text-primary-300 hover:underline truncate"
-                  >
-                    {{ link.url }}
-                  </a>
-                  <p v-if="link.description" class="text-xs text-gray-500 dark:text-gray-400 truncate mt-1">
-                    {{ link.description }}
-                  </p>
-                </div>
+                </a>
               </td>
-
-              <!-- 分类 -->
-              <td class="py-3 px-4">
-                <UBadge
-                  v-if="link.category"
-                  color="neutral"
-                  variant="soft"
-                  size="sm"
-                >
-                  {{ link.category }}
-                </UBadge>
-                <span v-else class="text-xs text-gray-400">-</span>
-              </td>
-
-              <!-- 点击量 -->
-              <td class="py-3 px-4">
-                <div class="flex items-center gap-1 text-sm text-gray-600 dark:text-gray-400">
-                  <UIcon name="i-mdi-chart-line" class="text-base" />
-                  <span>{{ link.clicks }}</span>
-                </div>
-              </td>
-
-              <!-- 状态 -->
-              <td class="py-3 px-4">
-                <UBadge
-                  :color="link.isPublic ? 'success' : 'neutral'"
-                  variant="soft"
-                  size="sm"
-                >
-                  <template #leading>
-                    <UIcon :name="link.isPublic ? 'i-mdi-earth' : 'i-mdi-lock'" />
-                  </template>
-                  {{ link.isPublic ? '公开' : '私密' }}
-                </UBadge>
-              </td>
-
-              <!-- 创建时间 -->
-              <td class="py-3 px-4 text-sm text-gray-600 dark:text-gray-400 whitespace-nowrap">
-                {{ formatDate(link.createdAt) }}
-              </td>
-
-              <!-- 操作 -->
-              <td class="py-3 px-4">
-                <div class="flex items-center justify-end gap-1">
-                  <UButton
-                    icon="i-mdi-pencil"
-                    variant="ghost"
-                    color="neutral"
-                    size="sm"
-                    @click="openEditModal(link)"
-                  />
-                  <UButton
-                    icon="i-mdi-delete"
-                    variant="ghost"
-                    color="error"
-                    size="sm"
-                    @click="openDeleteModal(link)"
-                  />
+              <td class="category"><span class="block truncate" :title="link.category">{{ link.category || '未分类' }}</span></td>
+              <td class="clicks tabular-nums"><span>{{ link.clicks }}</span><span class="mobile-unit"> 次点击</span></td>
+              <td class="visibility"><span class="inline-flex items-center gap-1.5 align-middle"><UIcon :name="link.isPublic ? 'i-lucide-globe' : 'i-lucide-lock-keyhole'" class="size-3.5" />{{ link.isPublic ? '公开' : '私密' }}</span></td>
+              <td class="created"><time :datetime="link.createdAt">{{ dateFormat.format(new Date(link.createdAt)) }}</time></td>
+              <td class="actions">
+                <div class="flex justify-end gap-1">
+                  <UButton color="neutral" variant="ghost" icon="i-lucide-pencil" title="编辑链接" :aria-label="`编辑链接：${link.title}`" @click="openEditor(link)" />
+                  <UButton color="neutral" variant="ghost" class="hover:text-error" icon="i-lucide-trash-2" title="删除链接" :aria-label="`删除链接：${link.title}`" @click="pendingDelete = link; deleteOpen = true" />
                 </div>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
-    </UCard>
+      <div class="mt-5 flex flex-wrap items-center justify-between gap-3">
+        <span class="admin-description tabular-nums">每页 {{ pageSize }} 条，共 {{ results.length }} 条</span>
+        <UPagination v-if="results.length > pageSize" v-model:page="currentPage" :total="results.length" :items-per-page="pageSize" :sibling-count="1" :show-edges="false" size="sm" />
+      </div>
+    </template>
 
-    <!-- 分页 -->
-    <div v-if="!loading && filteredLinks.length > 0" class="mt-6 flex justify-center">
-      <UPagination
-        v-model:page="currentPage"
-        :total="pagination.total"
-        :items-per-page="pageSize"
-        :sibling-count="1"
-        show-edges
-      />
-    </div>
-
-    <!-- 添加链接模态框 -->
-    <UModal v-model:open="showAddModal" title="添加链接">
+    <USlideover v-model:open="editorOpen" :title="editing ? '编辑链接' : '添加链接'" description="填写网址和标题，选择分类与可见范围。" :dismissible="!saving" :close="!saving" :ui="{ content: 'max-w-lg' }">
       <template #body>
-        <form @submit.prevent="handleAdd" class="space-y-5">
-          <!-- 基本信息 -->
-          <div class="space-y-4">
-            <h3 class="text-sm font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-2">
-              <UIcon name="i-mdi-information" />
-              基本信息
-            </h3>
-            
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div class="md:col-span-2">
-                <label class="block text-sm font-medium mb-2">
-                  URL <span class="text-red-500">*</span>
-                </label>
-                <UInput
-                  v-model="form.url"
-                  placeholder="https://example.com"
-                  size="lg"
-                  icon="i-mdi-link"
-                  required
-                />
-              </div>
-
-              <div class="md:col-span-2">
-                <label class="block text-sm font-medium mb-2">
-                  标题 <span class="text-red-500">*</span>
-                </label>
-                <UInput
-                  v-model="form.title"
-                  placeholder="链接标题"
-                  size="lg"
-                  icon="i-mdi-format-title"
-                  required
-                />
-              </div>
-
-              <div class="md:col-span-2">
-                <label class="block text-sm font-medium mb-2">描述</label>
-                <UTextarea
-                  v-model="form.description"
-                  placeholder="简短描述这个链接的内容..."
-                  :rows="3"
-                />
-              </div>
+        <form id="link-editor" class="space-y-5" @submit.prevent="saveLink">
+          <UFormField label="网址" name="url" required>
+            <UInput v-model="form.url" autofocus type="url" icon="i-lucide-link-2" placeholder="https://example.com" required class="w-full" />
+          </UFormField>
+          <UFormField label="标题" name="title" required>
+            <UInput v-model="form.title" placeholder="网站或页面名称" required class="w-full" />
+          </UFormField>
+          <UFormField label="分类" name="category">
+            <template v-if="categories.length" #hint>
+              <UButton color="neutral" variant="link" size="xs" class="p-0" @click="customCategory = !customCategory; form.category = ''">{{ customCategory ? '选择已有分类' : '新建分类' }}</UButton>
+            </template>
+            <div class="flex items-center gap-2">
+              <USelectMenu v-if="!customCategory && categories.length" v-model="form.category" :items="categories" placeholder="选择已有分类" :search-input="{ placeholder: '查找分类' }" class="min-w-0 flex-1" />
+              <UInput v-else v-model="form.category" placeholder="输入新分类名称，可留空" class="min-w-0 flex-1" />
+              <UButton v-if="form.category" color="neutral" variant="ghost" icon="i-lucide-x" aria-label="清除分类" @click="form.category = ''" />
             </div>
-          </div>
-
-          <!-- 分类和图标 -->
-          <div class="space-y-4 pt-4 border-t border-gray-200 dark:border-gray-700">
-            <h3 class="text-sm font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-2">
-              <UIcon name="i-mdi-tag" />
-              分类和外观
-            </h3>
-
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label class="block text-sm font-medium mb-2">分类</label>
-                <div class="space-y-2">
-                  <USelectMenu
-                    v-if="!showCustomCategory"
-                    v-model="form.category"
-                    :items="formCategoryOptions"
-                    placeholder="选择已有分类"
-                    size="lg"
-                    clearable
-                  >
-                    <template #trailing>
-                      <UButton
-                        icon="i-mdi-pencil"
-                        variant="ghost"
-                        color="neutral"
-                        size="xs"
-                        @click.stop="showCustomCategory = true"
-                      />
-                    </template>
-                  </USelectMenu>
-                  
-                  <UInput
-                    v-else
-                    v-model="form.category"
-                    placeholder="输入新分类名称"
-                    size="lg"
-                    icon="i-mdi-tag"
-                  >
-                    <template #trailing>
-                      <UButton
-                        v-if="formCategoryOptions.length > 0"
-                        icon="i-mdi-arrow-left"
-                        variant="ghost"
-                        color="neutral"
-                        size="xs"
-                        @click="showCustomCategory = false"
-                      />
-                    </template>
-                  </UInput>
-                  
-                  <div class="flex items-center justify-between">
-                    <p class="text-xs text-gray-500 dark:text-gray-400">
-                      {{ showCustomCategory ? '输入新分类' : '从现有分类中选择' }}
-                    </p>
-                    <UButton
-                      v-if="!showCustomCategory && formCategoryOptions.length > 0"
-                      variant="link"
-                      size="xs"
-                      @click="showCustomCategory = true"
-                    >
-                      + 新建分类
-                    </UButton>
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <label class="block text-sm font-medium mb-2">图标URL</label>
-                <div class="flex gap-2">
-                  <UInput
-                    v-model="form.icon"
-                    placeholder="https://example.com/icon.png"
-                    size="lg"
-                    icon="i-mdi-image"
-                    class="flex-1"
-                  />
-                  <UButton
-                    icon="i-mdi-auto-fix"
-                    color="neutral"
-                    variant="outline"
-                    size="lg"
-                    :loading="fetchingIcon"
-                    :disabled="!form.url || fetchingIcon"
-                    @click="fetchIconFromUrl"
-                  >
-                    自动获取
-                  </UButton>
-                </div>
-                <div class="flex items-center justify-between mt-1">
-                  <p class="text-xs text-gray-500 dark:text-gray-400">
-                    可选，用于显示网站图标
-                  </p>
-                  <!-- 图标预览 -->
-                  <div v-if="form.icon" class="flex items-center gap-2">
-                    <span class="text-xs text-gray-500 dark:text-gray-400">预览:</span>
-                    <img 
-                      :src="form.icon" 
-                      alt="icon preview" 
-                      class="w-6 h-6 rounded"
-                      @error="(e) => (e.target as HTMLImageElement).style.opacity = '0.3'"
-                    />
-                  </div>
-                </div>
-              </div>
+          </UFormField>
+          <UFormField label="描述" name="description">
+            <UTextarea v-model="form.description" placeholder="记下收藏原因，方便日后查找" :rows="3" class="w-full" />
+          </UFormField>
+          <UFormField label="网站图标" name="icon">
+            <div class="flex items-center gap-2">
+              <UAvatar v-if="form.icon" :src="form.icon" icon="i-lucide-globe" class="rounded-lg" aria-label="图标预览" />
+              <UInput v-model="form.icon" placeholder="图片网址" class="min-w-0 flex-1" />
+              <UButton color="neutral" variant="outline" :loading="fetchingIcon" :disabled="!form.url" @click="fetchIconFromUrl">自动获取</UButton>
             </div>
-          </div>
-
-          <!-- 可见性设置 -->
-          <div class="pt-4 border-t border-gray-200 dark:border-gray-700">
-            <h3 class="text-sm font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-2 mb-3">
-              <UIcon name="i-mdi-eye" />
-              可见性设置
-            </h3>
-            
-            <div class="flex items-start gap-3 p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
-              <UCheckbox v-model="form.isPublic" />
-              <div class="flex-1">
-                <label class="text-sm font-medium cursor-pointer" @click="form.isPublic = !form.isPublic">
-                  设为公开链接
-                </label>
-                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                  公开后，其他用户可以在首页的"网页推荐"中看到这个链接
-                </p>
-              </div>
-            </div>
+          </UFormField>
+          <div class="border-t border-[var(--ll-line)] pt-5">
+            <USwitch v-model="form.isPublic" label="公开链接" description="开启后，其他用户可以在发现页看到这条链接。" />
           </div>
         </form>
       </template>
-
       <template #footer>
-        <div class="flex justify-end gap-2">
-          <UButton @click="showAddModal = false">
-            取消
-          </UButton>
-          <UButton color="primary" icon="i-mdi-check" :loading="saving" :disabled="saving" @click="handleAdd">
-            {{ saving ? '添加中...' : '添加链接' }}
-          </UButton>
+        <div class="flex w-full justify-end gap-2">
+          <UButton color="neutral" variant="ghost" :disabled="saving" @click="editorOpen = false">取消</UButton>
+          <UButton type="submit" form="link-editor" :loading="saving">{{ editing ? '保存更改' : '添加链接' }}</UButton>
         </div>
       </template>
-    </UModal>
+    </USlideover>
 
-    <!-- 编辑链接模态框 -->
-    <UModal v-model:open="showEditModal" title="编辑链接">
+    <UModal v-model:open="deleteOpen" title="删除这个链接？" description="删除后无法恢复。" :close="!deleting" :dismissible="!deleting">
       <template #body>
-        <form @submit.prevent="handleUpdate" class="space-y-5">
-          <!-- 基本信息 -->
-          <div class="space-y-4">
-            <h3 class="text-sm font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-2">
-              <UIcon name="i-mdi-information" />
-              基本信息
-            </h3>
-            
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div class="md:col-span-2">
-                <label class="block text-sm font-medium mb-2">
-                  URL <span class="text-red-500">*</span>
-                </label>
-                <UInput
-                  v-model="form.url"
-                  placeholder="https://example.com"
-                  size="lg"
-                  icon="i-mdi-link"
-                  required
-                />
-              </div>
-
-              <div class="md:col-span-2">
-                <label class="block text-sm font-medium mb-2">
-                  标题 <span class="text-red-500">*</span>
-                </label>
-                <UInput
-                  v-model="form.title"
-                  placeholder="链接标题"
-                  size="lg"
-                  icon="i-mdi-format-title"
-                  required
-                />
-              </div>
-
-              <div class="md:col-span-2">
-                <label class="block text-sm font-medium mb-2">描述</label>
-                <UTextarea
-                  v-model="form.description"
-                  placeholder="简短描述这个链接的内容..."
-                  :rows="3"
-                />
-              </div>
-            </div>
-          </div>
-
-          <!-- 分类和图标 -->
-          <div class="space-y-4 pt-4 border-t border-gray-200 dark:border-gray-700">
-            <h3 class="text-sm font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-2">
-              <UIcon name="i-mdi-tag" />
-              分类和外观
-            </h3>
-
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label class="block text-sm font-medium mb-2">分类</label>
-                <div class="space-y-2">
-                  <USelectMenu
-                    v-if="!showCustomCategory"
-                    v-model="form.category"
-                    :items="formCategoryOptions"
-                    placeholder="选择已有分类"
-                    size="lg"
-                    clearable
-                  >
-                    <template #trailing>
-                      <UButton
-                        icon="i-mdi-pencil"
-                        variant="ghost"
-                        color="neutral"
-                        size="xs"
-                        @click.stop="showCustomCategory = true"
-                      />
-                    </template>
-                  </USelectMenu>
-                  
-                  <UInput
-                    v-else
-                    v-model="form.category"
-                    placeholder="输入新分类名称"
-                    size="lg"
-                    icon="i-mdi-tag"
-                  >
-                    <template #trailing>
-                      <UButton
-                        v-if="formCategoryOptions.length > 0"
-                        icon="i-mdi-arrow-left"
-                        variant="ghost"
-                        color="neutral"
-                        size="xs"
-                        @click="showCustomCategory = false"
-                      />
-                    </template>
-                  </UInput>
-                  
-                  <div class="flex items-center justify-between">
-                    <p class="text-xs text-gray-500 dark:text-gray-400">
-                      {{ showCustomCategory ? '输入新分类' : '从现有分类中选择' }}
-                    </p>
-                    <UButton
-                      v-if="!showCustomCategory && formCategoryOptions.length > 0"
-                      variant="link"
-                      size="xs"
-                      @click="showCustomCategory = true"
-                    >
-                      + 新建分类
-                    </UButton>
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <label class="block text-sm font-medium mb-2">图标URL</label>
-                <div class="flex gap-2">
-                  <UInput
-                    v-model="form.icon"
-                    placeholder="https://example.com/icon.png"
-                    size="lg"
-                    icon="i-mdi-image"
-                    class="flex-1"
-                  />
-                  <UButton
-                    icon="i-mdi-auto-fix"
-                    color="neutral"
-                    variant="outline"
-                    size="lg"
-                    :loading="fetchingIcon"
-                    :disabled="!form.url || fetchingIcon"
-                    @click="fetchIconFromUrl"
-                  >
-                    自动获取
-                  </UButton>
-                </div>
-                <div class="flex items-center justify-between mt-1">
-                  <p class="text-xs text-gray-500 dark:text-gray-400">
-                    可选，用于显示网站图标
-                  </p>
-                  <!-- 图标预览 -->
-                  <div v-if="form.icon" class="flex items-center gap-2">
-                    <span class="text-xs text-gray-500 dark:text-gray-400">预览:</span>
-                    <img 
-                      :src="form.icon" 
-                      alt="icon preview" 
-                      class="w-6 h-6 rounded"
-                      @error="(e) => (e.target as HTMLImageElement).style.opacity = '0.3'"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- 可见性设置 -->
-          <div class="pt-4 border-t border-gray-200 dark:border-gray-700">
-            <h3 class="text-sm font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-2 mb-3">
-              <UIcon name="i-mdi-eye" />
-              可见性设置
-            </h3>
-            
-            <div class="flex items-start gap-3 p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
-              <UCheckbox v-model="form.isPublic" />
-              <div class="flex-1">
-                <label class="text-sm font-medium cursor-pointer" @click="form.isPublic = !form.isPublic">
-                  设为公开链接
-                </label>
-                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                  公开后，其他用户可以在首页的"网页推荐"中看到这个链接
-                </p>
-              </div>
-            </div>
-          </div>
-        </form>
+        <p class="break-all font-medium">{{ pendingDelete?.title }}</p>
+        <p class="mt-1 break-all text-sm text-muted">{{ pendingDelete?.url }}</p>
       </template>
-
       <template #footer>
-        <div class="flex justify-end gap-2">
-          <UButton @click="showEditModal = false">
-            取消
-          </UButton>
-          <UButton color="primary" icon="i-mdi-content-save" :loading="saving" :disabled="saving" @click="handleUpdate">
-            {{ saving ? '保存中...' : '保存更改' }}
-          </UButton>
-        </div>
-      </template>
-    </UModal>
-
-    <!-- 删除确认模态框 -->
-    <UModal v-model:open="showDeleteModal" title="确认删除">
-      <template #body>
-        <div class="space-y-4">
-          <p>确定要删除以下链接吗？此操作不可恢复。</p>
-          <div v-if="currentLink" class="p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
-            <p class="font-semibold">{{ currentLink.title }}</p>
-            <p class="text-sm text-gray-600 dark:text-gray-400 truncate">
-              {{ currentLink.url }}
-            </p>
-          </div>
-        </div>
-      </template>
-
-      <template #footer>
-        <div class="flex justify-end gap-2">
-          <UButton @click="showDeleteModal = false">
-            取消
-          </UButton>
-          <UButton color="error" :loading="deleting" :disabled="deleting" @click="handleDelete">
-            删除
-          </UButton>
+        <div class="flex w-full justify-end gap-2">
+          <UButton color="neutral" variant="ghost" :disabled="deleting" @click="deleteOpen = false">取消</UButton>
+          <UButton color="error" :loading="deleting" @click="confirmDelete">删除链接</UButton>
         </div>
       </template>
     </UModal>
   </div>
 </template>
 
+<style scoped>
+.library { container-type: inline-size; }
+.toolbar { display: grid; grid-template-columns: minmax(0, 1fr) 160px 114px auto; gap: 8px; margin-bottom: 16px; }
+.search-field { width: 100%; max-width: 380px; min-width: 0; }
+.link-table { display: block; width: 100%; text-align: left; font-size: 13px; color: var(--ll-muted); }
+.link-table thead, .link-table tbody { display: block; }
+.link-table tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(80px, 14%) 70px 72px 98px 76px; gap: 14px; align-items: center; padding: 14px 18px; }
+.link-table th { font-weight: 500; }
+.link-table thead tr { background: var(--ll-subtle); font-size: 12px; padding-block: 11px; }
+.link-table tbody tr { border-top: 1px solid var(--ll-line); transition: background-color 180ms ease-out; }
+.link-table tbody tr:hover, .link-table tbody tr:focus-within { background: var(--ll-subtle); }
+.link-table td { min-width: 0; }
+.site a { color: var(--ll-text); }
+.site a:hover { color: var(--ll-accent); }
+.link-details { display: flex; margin-top: 3px; font-size: 12px; color: var(--ll-muted); }
+.link-details > span + span::before { content: '·'; margin-inline: 7px; }
+.clicks { color: var(--ll-text); }
+.mobile-unit { display: none; }
+@container (max-width: 765px) {
+  .link-table thead { position: absolute; clip-path: inset(50%); height: 1px; width: 1px; overflow: hidden; }
+  .link-table tr { grid-template-columns: minmax(0, 1fr) auto auto auto; grid-template-areas: 'site site site actions' 'category clicks visibility created'; gap: 12px; padding: 15px 16px; font-size: 12px; }
+  .link-table tbody tr:first-child { border-top: 0; }
+  .site { grid-area: site; }
+  .actions { grid-area: actions; }
+  .category { grid-area: category; padding-left: 44px; }
+  .clicks { grid-area: clicks; color: inherit; }
+  .mobile-unit { display: inline; }
+  .visibility { grid-area: visibility; }
+  .created { grid-area: created; text-align: right; }
+}
+@container (max-width: 610px) {
+  .toolbar { grid-template-columns: minmax(0, 1fr) 112px auto; }
+  .search-field { grid-column: 1 / -1; max-width: none; }
+  .category { padding-left: 0; }
+}
+@container (max-width: 380px) {
+  .link-table tr { gap: 10px 7px; padding-inline: 12px; font-size: 11px; }
+  .link-details { flex-direction: column; }
+  .link-details > span + span::before { content: none; }
+}
+</style>

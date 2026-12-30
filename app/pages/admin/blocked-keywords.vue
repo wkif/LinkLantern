@@ -1,270 +1,96 @@
 <script setup lang="ts">
-definePageMeta({
-  middleware: 'auth',
-  layout: 'admin',
-})
+definePageMeta({ middleware: 'auth', layout: 'admin' })
 
 const toast = useToast()
-const {
-  blockedKeywords,
-  fetchBlockedKeywords,
-  saveBlockedKeywords,
-} = useHotboard()
+const { blockedKeywords, fetchBlockedKeywords, saveBlockedKeywords } = useHotboard()
+const maxLength = 50
+const newKeyword = ref('')
+const editing = ref<string | null>(null)
+const editedValue = ref('')
+const loading = ref(true)
+const saving = ref(false)
 
-const MAX_KEYWORD_LENGTH = 50
-
-// 新增关键词
-const newKeywordInput = ref('')
-const keywordSaving = ref(false)
-
-// 编辑中的关键词（值为原关键词；空字符串表示未在编辑）
-const editingKeyword = ref<string | null>(null)
-const editingValue = ref('')
-
-/**
- * 添加新关键词
- */
-const addKeyword = async () => {
-  const keyword = newKeywordInput.value.trim()
-  if (!keyword) return
-
-  if (blockedKeywords.value.includes(keyword)) {
-    toast.add({
-      title: '关键词已存在',
-      description: `「${keyword}」已在屏蔽列表中`,
-      color: 'warning',
-      icon: 'i-mdi-alert',
-    })
-    return
-  }
-
-  keywordSaving.value = true
-  try {
-    const result = await saveBlockedKeywords([...blockedKeywords.value, keyword])
-    if (result.success) {
-      newKeywordInput.value = ''
-      toast.add({
-        title: '已添加',
-        description: `关键词「${keyword}」已生效`,
-        color: 'success',
-        icon: 'i-mdi-check-circle',
-      })
-    } else {
-      toast.add({
-        title: '添加失败',
-        description: result.message || '请稍后重试',
-        color: 'error',
-        icon: 'i-mdi-alert-circle',
-      })
-    }
-  } finally {
-    keywordSaving.value = false
-  }
-}
-
-/**
- * 删除关键词
- */
-const removeKeyword = async (keyword: string) => {
-  keywordSaving.value = true
-  try {
-    const result = await saveBlockedKeywords(blockedKeywords.value.filter(k => k !== keyword))
-    if (result.success) {
-      toast.add({
-        title: '已移除',
-        description: `关键词「${keyword}」不再屏蔽`,
-        color: 'success',
-        icon: 'i-mdi-check-circle',
-      })
-    } else {
-      toast.add({
-        title: '移除失败',
-        description: result.message || '请稍后重试',
-        color: 'error',
-        icon: 'i-mdi-alert-circle',
-      })
-    }
-  } finally {
-    keywordSaving.value = false
-  }
-}
-
-/**
- * 进入编辑状态
- */
-const startEditKeyword = (keyword: string) => {
-  editingKeyword.value = keyword
-  editingValue.value = keyword
-}
-
-/**
- * 取消编辑
- */
-const cancelEditKeyword = () => {
-  editingKeyword.value = null
-  editingValue.value = ''
-}
-
-/**
- * 保存编辑（重命名关键词）
- */
-const confirmEditKeyword = async () => {
-  const oldKeyword = editingKeyword.value
-  const newKeyword = editingValue.value.trim()
-  if (!oldKeyword) return
-
-  if (!newKeyword) {
-    toast.add({
-      title: '关键词不能为空',
-      color: 'warning',
-      icon: 'i-mdi-alert',
-    })
-    return
-  }
-
-  if (newKeyword === oldKeyword) {
-    cancelEditKeyword()
-    return
-  }
-
-  if (blockedKeywords.value.includes(newKeyword)) {
-    toast.add({
-      title: '关键词已存在',
-      description: `「${newKeyword}」已在屏蔽列表中`,
-      color: 'warning',
-      icon: 'i-mdi-alert',
-    })
-    return
-  }
-
-  keywordSaving.value = true
-  try {
-    const next = blockedKeywords.value.map(k => (k === oldKeyword ? newKeyword : k))
-    const result = await saveBlockedKeywords(next)
-    if (result.success) {
-      cancelEditKeyword()
-      toast.add({
-        title: '已更新',
-        description: `「${oldKeyword}」→「${newKeyword}」`,
-        color: 'success',
-        icon: 'i-mdi-check-circle',
-      })
-    } else {
-      toast.add({
-        title: '更新失败',
-        description: result.message || '请稍后重试',
-        color: 'error',
-        icon: 'i-mdi-alert-circle',
-      })
-    }
-  } finally {
-    keywordSaving.value = false
-  }
-}
-
-onMounted(() => {
-  fetchBlockedKeywords()
+onMounted(async () => {
+  await fetchBlockedKeywords()
+  loading.value = false
 })
+
+const save = async (keywords: string[], message: string) => {
+  saving.value = true
+  try {
+    const result = await saveBlockedKeywords(keywords)
+    if (!result.success) {
+      toast.add({ title: '屏蔽词保存失败', description: result.message, color: 'error' })
+      return false
+    }
+    toast.add({ title: message, color: 'success' })
+    return true
+  } finally {
+    saving.value = false
+  }
+}
+const submitKeyword = async (original?: string) => {
+  if (saving.value || loading.value) return
+  const keyword = (original ? editedValue.value : newKeyword.value).trim()
+  if (!keyword) return
+  if (keyword === original) {
+    editing.value = null
+    return
+  }
+  if (blockedKeywords.value.includes(keyword)) {
+    toast.add({ title: `「${keyword}」已在屏蔽列表中`, color: 'warning' })
+    return
+  }
+  if (original) {
+    const keywords = blockedKeywords.value.map(value => value === original ? keyword : value)
+    if (await save(keywords, '屏蔽词已更新')) editing.value = null
+  } else if (await save([...blockedKeywords.value, keyword], `已屏蔽「${keyword}」`)) {
+    newKeyword.value = ''
+  }
+}
+const removeKeyword = (keyword: string) => save(blockedKeywords.value.filter(value => value !== keyword), `已取消屏蔽「${keyword}」`)
 </script>
 
 <template>
-  <div>
-    <!-- 页面标题 -->
-    <div class="mb-6">
-      <h1 class="text-3xl font-bold mb-2">关键词屏蔽</h1>
-      <p class="text-gray-600 dark:text-gray-400">
-        热点榜中标题包含这些关键词的条目将显示为「已屏蔽相关信息」
-      </p>
-    </div>
-
-    <UCard class="max-w-2xl">
-      <div class="space-y-4">
-        <!-- 新增关键词 -->
-        <form class="flex flex-wrap items-center gap-2" @submit.prevent="addKeyword">
-          <UInput
-            v-model="newKeywordInput"
-            placeholder="输入关键词，如：明星八卦"
-            :maxlength="MAX_KEYWORD_LENGTH"
-            class="flex-1 min-w-48"
-          />
-          <UButton
-            type="submit"
-            color="primary"
-            icon="i-mdi-plus"
-            :loading="keywordSaving"
-            :disabled="!newKeywordInput.trim() || keywordSaving"
-          >
-            添加
-          </UButton>
-        </form>
-
-        <!-- 关键词列表 -->
-        <div v-if="blockedKeywords.length === 0" class="text-sm text-gray-500 dark:text-gray-400 py-2">
-          暂无屏蔽关键词。
-        </div>
-        <ul v-else class="space-y-2">
-          <li
-            v-for="keyword in blockedKeywords"
-            :key="keyword"
-            class="flex items-center gap-2 p-2.5 rounded-lg border border-gray-200 dark:border-gray-700"
-          >
-            <template v-if="editingKeyword === keyword">
-              <UInput
-                v-model="editingValue"
-                :maxlength="MAX_KEYWORD_LENGTH"
-                class="flex-1 min-w-0"
-                @keyup.enter="confirmEditKeyword"
-                @keyup.escape="cancelEditKeyword"
-              />
-              <UButton
-                size="xs"
-                color="primary"
-                icon="i-mdi-check"
-                :loading="keywordSaving"
-                :disabled="!editingValue.trim()"
-                aria-label="保存编辑"
-                @click="confirmEditKeyword"
-              />
-              <UButton
-                size="xs"
-                color="neutral"
-                variant="ghost"
-                icon="i-mdi-close"
-                aria-label="取消编辑"
-                @click="cancelEditKeyword"
-              />
-            </template>
-            <template v-else>
-              <UBadge color="neutral" variant="soft" class="font-normal break-all">
-                {{ keyword }}
-              </UBadge>
-              <span class="flex-1"></span>
-              <UButton
-                size="xs"
-                color="neutral"
-                variant="ghost"
-                icon="i-mdi-pencil"
-                :disabled="keywordSaving"
-                aria-label="编辑关键词"
-                @click="startEditKeyword(keyword)"
-              />
-              <UButton
-                size="xs"
-                color="error"
-                variant="ghost"
-                icon="i-mdi-delete-outline"
-                :disabled="keywordSaving"
-                aria-label="删除关键词"
-                @click="removeKeyword(keyword)"
-              />
-            </template>
-          </li>
-        </ul>
-
-        <p class="text-xs text-gray-500 dark:text-gray-400">
-          修改立即生效，首页热点榜会同步应用。
-        </p>
+  <div class="admin-page narrow">
+    <header class="admin-page-header">
+      <div>
+        <h1>关键词屏蔽</h1>
+        <p>热点标题包含屏蔽词时，首页热榜将显示「已屏蔽相关信息」。</p>
       </div>
-    </UCard>
+    </header>
+    <form class="mb-8" @submit.prevent="submitKeyword()">
+      <div class="flex gap-2">
+        <UInput v-model="newKeyword" icon="i-lucide-list-filter" aria-label="添加屏蔽关键词" placeholder="输入不想看到的关键词" :maxlength="maxLength" :disabled="loading || saving" class="min-w-0 flex-1" />
+        <UButton type="submit" icon="i-lucide-plus" :disabled="!newKeyword.trim() || loading || saving">添加关键词</UButton>
+      </div>
+      <p class="admin-description mt-2">每个关键词最多 {{ maxLength }} 个字符，保存后立即生效。</p>
+    </form>
+    <section class="admin-group">
+      <h2>已屏蔽的关键词<span v-if="!loading" class="text-sm font-normal tabular-nums text-[var(--ll-muted)]">{{ blockedKeywords.length }}</span></h2>
+      <div v-if="loading" class="space-y-3" role="status" aria-label="加载屏蔽词">
+        <USkeleton v-for="n in 3" :key="n" class="h-12 rounded-lg" />
+      </div>
+      <div v-else-if="!blockedKeywords.length" class="admin-panel admin-empty">
+        <UIcon name="i-lucide-eye" /><h3 class="font-medium">目前显示所有热点标题</h3>
+        <p class="admin-description">在上方添加关键词，随时可以修改或移除。</p>
+      </div>
+      <ul v-else class="admin-panel">
+        <li v-for="keyword in blockedKeywords" :key="keyword" class="admin-row">
+          <form v-if="editing === keyword" class="flex w-full items-center gap-2" @submit.prevent="submitKeyword(keyword)" @keydown.esc="editing = null">
+            <UInput v-model="editedValue" autofocus :maxlength="maxLength" :disabled="saving" aria-label="编辑屏蔽关键词" class="min-w-0 flex-1" />
+            <UButton type="submit" icon="i-lucide-check" :disabled="!editedValue.trim() || saving" aria-label="保存关键词" />
+            <UButton color="neutral" variant="ghost" icon="i-lucide-x" aria-label="取消编辑" :disabled="saving" @click="editing = null" />
+          </form>
+          <template v-else>
+            <span class="min-w-0 flex-1 break-all">{{ keyword }}</span>
+            <div class="flex gap-1">
+              <UButton color="neutral" variant="ghost" icon="i-lucide-pencil" :disabled="saving" :aria-label="`编辑关键词：${keyword}`" title="编辑" @click="editing = keyword; editedValue = keyword" />
+              <UButton color="neutral" variant="ghost" icon="i-lucide-trash-2" class="hover:text-error" :disabled="saving" :aria-label="`删除关键词：${keyword}`" title="移除" @click="removeKeyword(keyword)" />
+            </div>
+          </template>
+        </li>
+      </ul>
+    </section>
   </div>
 </template>

@@ -1,415 +1,168 @@
 <script setup lang="ts">
-import logoImg from '~/assets/images/logo.png'
-
-definePageMeta({
-  layout: false,
-})
+definePageMeta({ layout: false })
 
 const { register, loading } = useAuth()
-const router = useRouter()
 const toast = useToast()
+const form = reactive({ email: '', name: '', password: '', confirmPassword: '', terms: false })
+const errors = reactive({ email: '', name: '', password: '', confirmPassword: '', terms: '' })
+const authError = ref('')
+const showPassword = ref(false)
+const passwordsMatch = computed(() => form.confirmPassword && form.password === form.confirmPassword)
 
-// 表单数据
-const form = reactive({
-  email: '',
-  password: '',
-  confirmPassword: '',
-  name: '',
-})
-
-// 同意条款
-const agreeTerms = ref(false)
-
-// 表单验证状态
-const errors = reactive({
-  email: '',
-  password: '',
-  confirmPassword: '',
-  name: '',
-  terms: '',
-})
-
-// 验证邮箱
-const validateEmail = (email: string) => {
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-  return emailRegex.test(email)
-}
-
-// 验证表单
-const validate = () => {
-  let isValid = true
-  
-  // 验证邮箱
-  if (!form.email) {
-    errors.email = '请输入邮箱'
-    isValid = false
-  } else if (!validateEmail(form.email)) {
-    errors.email = '邮箱格式不正确'
-    isValid = false
-  } else {
-    errors.email = ''
-  }
-  
-  // 验证用户名
-  if (form.name && form.name.length > 50) {
-    errors.name = '用户名长度不能超过 50 个字符'
-    isValid = false
-  } else {
-    errors.name = ''
-  }
-  
-  // 验证密码
-  if (!form.password) {
-    errors.password = '请输入密码'
-    isValid = false
-  } else if (form.password.length < 6) {
-    errors.password = '密码长度至少为 6 个字符'
-    isValid = false
-  } else if (form.password.length > 100) {
-    errors.password = '密码长度不能超过 100 个字符'
-    isValid = false
-  } else {
-    errors.password = ''
-  }
-  
-  // 验证确认密码
-  if (!form.confirmPassword) {
-    errors.confirmPassword = '请再次输入密码'
-    isValid = false
-  } else if (form.password !== form.confirmPassword) {
-    errors.confirmPassword = '两次输入的密码不一致'
-    isValid = false
-  } else {
-    errors.confirmPassword = ''
-  }
-  
-  // 验证是否同意条款
-  if (!agreeTerms.value) {
-    errors.terms = '请阅读并同意服务条款'
-    isValid = false
-  } else {
-    errors.terms = ''
-  }
-  
-  return isValid
-}
-
-// 密码强度计算
+const suggestions = computed(() => [
+  { label: '至少 8 位', met: form.password.length >= 8 },
+  { label: '包含数字', met: /\d/.test(form.password) },
+  { label: '包含大写字母', met: /[A-Z]/.test(form.password) },
+])
 const passwordStrength = computed(() => {
-  const password = form.password
-  if (!password) return { level: 0, text: '', color: 'gray' }
-  
-  let strength = 0
-  
-  // 长度
-  if (password.length >= 8) strength++
-  if (password.length >= 12) strength++
-  
-  // 包含数字
-  if (/\d/.test(password)) strength++
-  
-  // 包含小写字母
-  if (/[a-z]/.test(password)) strength++
-  
-  // 包含大写字母
-  if (/[A-Z]/.test(password)) strength++
-  
-  // 包含特殊字符
-  if (/[^a-zA-Z0-9]/.test(password)) strength++
-  
-  if (strength <= 2) return { level: 1, text: '弱', color: 'red' }
-  if (strength <= 4) return { level: 2, text: '中等', color: 'yellow' }
-  return { level: 3, text: '强', color: 'green' }
+  const score = suggestions.value.filter(item => item.met).length
+    + Number(form.password.length >= 12)
+    + Number(/[a-z]/.test(form.password))
+    + Number(/[^a-zA-Z0-9]/.test(form.password))
+  if (score <= 2) return { level: 1, text: '弱' }
+  if (score <= 4) return { level: 2, text: '中等' }
+  return { level: 3, text: '强' }
 })
 
-// 处理注册
-const handleRegister = async () => {
-  if (!validate()) return
-  
-  const result = await register({
-    email: form.email,
-    password: form.password,
-    name: form.name || undefined,
-  })
-  
-  if (result?.success) {
-    toast.add({
-      title: '注册成功',
-      description: '欢迎加入 LinkLantern！',
-      color: 'success',
-    })
-    // 跳转到首页
-    router.push('/')
-  } else {
-    toast.add({
-      title: '注册失败',
-      description: result?.message || '请检查您的输入信息',
-      color: 'error',
-    })
+async function handleRegister(redirect: string) {
+  const email = form.email.trim()
+  const name = form.name.trim()
+  errors.email = !email ? '请输入邮箱地址' : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? '' : '邮箱地址格式不正确'
+  errors.name = name.length > 50 ? '用户名不能超过 50 个字符' : ''
+  errors.password = form.password.length < 6 || form.password.length > 100 ? '请输入 6 至 100 个字符的密码' : ''
+  errors.confirmPassword = !form.confirmPassword ? '请再次输入密码' : passwordsMatch.value ? '' : '两次输入的密码不一致'
+  errors.terms = form.terms ? '' : '请先同意服务条款和隐私政策'
+  if (Object.values(errors).some(Boolean)) return
+
+  const result = await register({ email, password: form.password, name: name || undefined })
+  if (!result?.success) {
+    authError.value = result?.message || '注册失败，请检查填写的信息。'
+    return
   }
+  toast.add({ title: '账户已创建', color: 'success' })
+  await navigateTo(redirect, { replace: true })
 }
 </script>
 
 <template>
-  <div class="min-h-screen relative overflow-hidden">
-    <!-- 背景装饰 -->
-    <div class="absolute inset-0 bg-gradient-to-br from-accent-50 via-white to-primary-50 dark:from-secondary-950 dark:via-primary-900 dark:to-secondary-900">
-      <!-- 装饰性圆形 -->
-      <div class="absolute top-0 right-0 w-80 h-80 bg-accent-200/25 dark:bg-accent-900/20 rounded-full blur-2xl translate-x-1/2 -translate-y-1/2"></div>
-      <div class="absolute bottom-0 left-0 w-80 h-80 bg-primary-200/25 dark:bg-primary-800/15 rounded-full blur-2xl -translate-x-1/2 translate-y-1/2"></div>
-      <div class="absolute top-1/2 left-1/2 w-72 h-72 bg-secondary-200/15 dark:bg-secondary-800/15 rounded-full blur-2xl -translate-x-1/2 -translate-y-1/2"></div>
-    </div>
+  <AccountShell v-model:error="authError" mode="register" :loading="loading" @submit="handleRegister">
+    <UFormField name="email" label="邮箱地址" :error="errors.email || undefined" required>
+      <UInput
+        v-model="form.email"
+        name="email"
+        type="email"
+        autocomplete="email"
+        placeholder="you@example.com"
+        size="xl"
+        class="w-full"
+        required
+        :disabled="loading"
+        :aria-invalid="Boolean(errors.email)"
+        @input="errors.email = ''"
+      />
+    </UFormField>
 
-    <!-- 内容区域 -->
-    <div class="relative min-h-screen flex items-center justify-center px-4 py-12">
-      <div class="w-full max-w-md">
-        <!-- Logo 和标题 -->
-        <div class="text-center mb-8 animate-fade-in">
-          <img
-            :src="logoImg"
-            alt="LinkLantern"
-            class="h-24 w-auto mx-auto mb-4 object-contain"
+    <UFormField name="name" label="用户名" hint="选填" :error="errors.name || undefined">
+      <UInput
+        v-model="form.name"
+        name="name"
+        autocomplete="nickname"
+        placeholder="公开分享时显示的名字"
+        size="xl"
+        class="w-full"
+        :disabled="loading"
+        :aria-invalid="Boolean(errors.name)"
+        @input="errors.name = ''"
+      />
+    </UFormField>
+
+    <UFormField name="password" label="密码" :error="errors.password || undefined" required>
+      <UInput
+        v-model="form.password"
+        name="password"
+        :type="showPassword ? 'text' : 'password'"
+        autocomplete="new-password"
+        placeholder="6 至 100 个字符"
+        size="xl"
+        class="w-full"
+        required
+        :disabled="loading"
+        :aria-invalid="Boolean(errors.password)"
+        @input="errors.password = errors.confirmPassword = ''"
+      >
+        <template #trailing>
+          <UButton
+            type="button"
+            color="neutral"
+            variant="ghost"
+            size="sm"
+            :icon="showPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+            :aria-label="showPassword ? '隐藏密码' : '显示密码'"
+            :disabled="loading"
+            @click="showPassword = !showPassword"
           />
-          <p class="text-secondary-600 dark:text-secondary-300 text-lg font-medium">开始您的导航之旅</p>
-        </div>
-
-        <!-- 注册表单卡片 -->
-        <UCard class="backdrop-blur-sm bg-white/90 dark:bg-primary-800/90 shadow-xl border-2 dark:border-primary-700 animate-slide-up">
-          <template #header>
-            <div class="flex items-center justify-between">
-              <h2 class="text-xl font-semibold dark:text-primary-300">创建账户</h2>
-              <UIcon name="i-mdi-account-plus" class="text-2xl text-accent-500" />
-            </div>
-          </template>
-
-          <form @submit.prevent="handleRegister" class="space-y-6">
-            <!-- 邮箱输入 -->
-            <div class="mb-6">
-              <UFormGroup label="邮箱地址" :error="errors.email" required>
-                <UInput
-                  v-model="form.email"
-                  type="email"
-                  placeholder="your@email.com"
-                  size="xl"
-                  icon="i-mdi-email"
-                  :disabled="loading"
-                  @input="errors.email = ''"
-                  class="transition-colors duration-200"
-                />
-              </UFormGroup>
-            </div>
-
-            <!-- 用户名输入 -->
-            <div class="mb-6">
-              <UFormGroup label="用户名" :error="errors.name">
-                <template #description>
-                  <span class="text-xs text-gray-500">可选，用于个性化您的账户</span>
-                </template>
-                <UInput
-                  v-model="form.name"
-                  type="text"
-                  placeholder="您的昵称"
-                  size="xl"
-                  icon="i-mdi-account"
-                  :disabled="loading"
-                  @input="errors.name = ''"
-                  class="transition-colors duration-200"
-                />
-              </UFormGroup>
-            </div>
-
-            <!-- 密码输入 -->
-            <div class="mb-6">
-              <UFormGroup label="密码" :error="errors.password" required>
-                <UInput
-                  v-model="form.password"
-                  type="password"
-                  placeholder="至少 6 个字符"
-                  size="xl"
-                  icon="i-mdi-lock"
-                  :disabled="loading"
-                  @input="errors.password = ''"
-                  class="transition-colors duration-200"
-                />
-                <!-- 密码强度指示器 - 增强版 -->
-                <div v-if="form.password" class="mt-3 space-y-2">
-                  <div class="flex items-center gap-3">
-                    <div class="flex-1 h-2.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden shadow-inner">
-                      <div
-                        class="h-full transition-all duration-500 ease-out rounded-full"
-                        :class="{
-                          'bg-gradient-to-r from-red-500 to-red-600': passwordStrength.color === 'red',
-                          'bg-gradient-to-r from-yellow-400 to-yellow-500': passwordStrength.color === 'yellow',
-                          'bg-gradient-to-r from-green-500 to-green-600': passwordStrength.color === 'green',
-                        }"
-                        :style="{ width: `${(passwordStrength.level / 3) * 100}%` }"
-                      />
-                    </div>
-                    <span
-                      class="text-sm font-bold min-w-[3rem] text-right"
-                      :class="{
-                        'text-red-500': passwordStrength.color === 'red',
-                        'text-yellow-500': passwordStrength.color === 'yellow',
-                        'text-green-500': passwordStrength.color === 'green',
-                      }"
-                    >
-                      {{ passwordStrength.text }}
-                    </span>
-                  </div>
-                  <!-- 密码要求提示 -->
-                  <div class="text-xs space-y-1 text-gray-600 dark:text-gray-400">
-                    <div class="flex items-center gap-2">
-                      <UIcon 
-                        :name="form.password.length >= 8 ? 'i-mdi-check-circle' : 'i-mdi-circle-outline'" 
-                        :class="form.password.length >= 8 ? 'text-green-500' : 'text-gray-400'"
-                      />
-                      <span>至少 8 个字符</span>
-                    </div>
-                    <div class="flex items-center gap-2">
-                      <UIcon 
-                        :name="/\d/.test(form.password) ? 'i-mdi-check-circle' : 'i-mdi-circle-outline'" 
-                        :class="/\d/.test(form.password) ? 'text-green-500' : 'text-gray-400'"
-                      />
-                      <span>包含数字</span>
-                    </div>
-                    <div class="flex items-center gap-2">
-                      <UIcon 
-                        :name="/[A-Z]/.test(form.password) ? 'i-mdi-check-circle' : 'i-mdi-circle-outline'" 
-                        :class="/[A-Z]/.test(form.password) ? 'text-green-500' : 'text-gray-400'"
-                      />
-                      <span>包含大写字母</span>
-                    </div>
-                  </div>
-                </div>
-              </UFormGroup>
-            </div>
-
-            <!-- 确认密码输入 -->
-            <div class="mb-6">
-              <UFormGroup label="确认密码" :error="errors.confirmPassword" required>
-                <UInput
-                  v-model="form.confirmPassword"
-                  type="password"
-                  placeholder="再次输入密码"
-                  size="xl"
-                  icon="i-mdi-lock-check"
-                  :disabled="loading"
-                  @input="errors.confirmPassword = ''"
-                  class="transition-colors duration-200"
-                >
-                  <template v-if="form.confirmPassword && form.password === form.confirmPassword" #trailing>
-                    <UIcon name="i-mdi-check-circle" class="text-green-500" />
-                  </template>
-                </UInput>
-              </UFormGroup>
-            </div>
-
-            <!-- 同意条款 -->
-            <div class="space-y-2 pt-2 mb-6">
-              <div class="flex items-start gap-3 p-3 rounded-lg bg-gray-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700">
-                <UCheckbox
-                  v-model="agreeTerms"
-                  @change="errors.terms = ''"
-                  class="mt-0.5"
-                />
-                <div class="flex-1">
-                  <span class="text-sm text-gray-700 dark:text-gray-300">
-                    我已阅读并同意
-                    <UButton variant="link" color="primary" size="xs" disabled class="p-0">
-                      服务条款
-                    </UButton>
-                    和
-                    <UButton variant="link" color="primary" size="xs" disabled class="p-0">
-                      隐私政策
-                    </UButton>
-                  </span>
-                </div>
-              </div>
-              <p v-if="errors.terms" class="text-sm text-red-500 flex items-center gap-1">
-                <UIcon name="i-mdi-alert-circle" />
-                {{ errors.terms }}
-              </p>
-            </div>
-
-            <!-- 注册按钮 -->
-            <div class="pt-2">
-              <UButton
-                type="submit"
-                size="xl"
-                block
-                :loading="loading"
-                :disabled="loading"
-                class="btn-accent transition-colors duration-200 shadow-lg font-bold"
-              >
-                <span class="flex items-center justify-center gap-2">
-                  <UIcon v-if="!loading" name="i-mdi-rocket-launch" />
-                  <span>{{ loading ? '注册中...' : '立即注册' }}</span>
-                </span>
-              </UButton>
-            </div>
-          </form>
-        </UCard>
-
-        <!-- 登录链接 -->
-        <div class="mt-8 text-center animate-fade-in-delayed">
-          <div class="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-white/85 dark:bg-primary-800/85 backdrop-blur-sm shadow-md border dark:border-primary-700">
-            <span class="text-secondary-600 dark:text-secondary-300">已经有账户了？</span>
-            <UButton
-              variant="link"
-              to="/login"
-              class="font-semibold text-primary-600 dark:text-accent-400 hover:text-accent-500"
-            >
-              立即登录 →
-            </UButton>
+        </template>
+      </UInput>
+      <div v-if="form.password" class="mt-2.5 space-y-1.5 text-xs text-[var(--ll-muted)]">
+        <div class="flex items-center gap-3">
+          <div
+            role="meter"
+            aria-label="密码强度"
+            aria-valuemin="0"
+            aria-valuemax="3"
+            :aria-valuenow="passwordStrength.level"
+            :aria-valuetext="passwordStrength.text"
+            class="flex flex-1 gap-1.5"
+          >
+            <span
+              v-for="level in 3"
+              :key="level"
+              class="h-1 flex-1 rounded-full"
+              :class="level <= passwordStrength.level ? 'bg-[var(--ll-accent)]' : 'bg-[var(--ll-border)]'"
+            />
           </div>
+          <span>强度：{{ passwordStrength.text }}</span>
         </div>
-
-        <!-- 返回首页 -->
-        <div class="mt-6 text-center animate-fade-in-delayed">
-          <UButton variant="link" color="neutral" to="/" icon="i-mdi-arrow-left" size="lg" class="text-secondary-600 dark:text-secondary-300">
-            返回首页
-          </UButton>
-        </div>
+        <ul class="flex flex-wrap gap-x-3 gap-y-1 leading-5" aria-label="密码强度建议">
+          <li v-for="item in suggestions" :key="item.label" class="inline-flex items-center gap-1" :class="{ 'text-[var(--ll-accent)]': item.met }">
+            <UIcon :name="item.met ? 'i-lucide-circle-check' : 'i-lucide-circle'" class="size-3.5" />
+            <span class="sr-only">{{ item.met ? '已满足' : '建议' }}</span>{{ item.label }}
+          </li>
+        </ul>
       </div>
-    </div>
-  </div>
+    </UFormField>
+
+    <UFormField name="confirmPassword" label="确认密码" :error="errors.confirmPassword || undefined" required>
+      <UInput
+        v-model="form.confirmPassword"
+        name="confirmPassword"
+        type="password"
+        autocomplete="new-password"
+        placeholder="再次输入密码"
+        size="xl"
+        class="w-full"
+        required
+        :disabled="loading"
+        :aria-invalid="Boolean(errors.confirmPassword)"
+        @input="errors.confirmPassword = ''"
+      >
+        <template v-if="passwordsMatch" #trailing>
+          <UIcon name="i-lucide-circle-check" class="size-5 text-[var(--ll-accent)]" />
+          <span class="sr-only">两次输入的密码一致</span>
+        </template>
+      </UInput>
+    </UFormField>
+
+    <UFormField name="terms" :error="errors.terms || undefined">
+      <UCheckbox
+        v-model="form.terms"
+        name="terms"
+        label="我同意服务条款和隐私政策"
+        required
+        :disabled="loading"
+        :aria-invalid="Boolean(errors.terms)"
+        @change="errors.terms = ''"
+      />
+    </UFormField>
+  </AccountShell>
 </template>
-
-<style scoped>
-/* 动画效果 */
-@keyframes fade-in {
-  from {
-    opacity: 0;
-    transform: translateY(-10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes slide-up {
-  from {
-    opacity: 0;
-    transform: translateY(20px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.animate-fade-in {
-  animation: fade-in 0.6s ease-out;
-}
-
-.animate-fade-in-delayed {
-  animation: fade-in 0.6s ease-out 0.2s both;
-}
-
-.animate-slide-up {
-  animation: slide-up 0.6s ease-out 0.1s both;
-}
-
-</style>
-

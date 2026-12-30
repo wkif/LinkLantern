@@ -1,754 +1,356 @@
 <script setup lang="ts">
-import { useThrottleFn } from '@vueuse/core'
-import logoImg from '~/assets/images/logo.png'
+import type { Shortcut } from '~/utils/startSpaces'
+import { startSpaces } from '~/utils/startSpaces'
+import { sayingSources } from '#shared/saying'
 
 const { isLoggedIn, user, logout } = useAuth()
-const { links, fetchLinks, recordClick, publicLinks, loadingPublic, fetchPublicLinks } = useLinks()
-const { searchHistory, addToHistory, clearHistory, removeFromHistory, getSuggestions, fetchEngineSuggestions } = useSearch()
-const { saying, loading: loadingSaying, fetchSaying } = useSaying()
-const router = useRouter()
+const { links, loading, error, fetchLinks, recordClick } = useLinks()
+const { saying, fetchSaying, loading: refreshing, source: sayingSource, preferred: preferredSaying } = useSaying()
+const sayingOpen = ref(false)
 const toast = useToast()
-
-// 背景图片状态
-const homeBackground = computed(() => user.value?.homeBackground || null)
-const useBingWallpaper = computed(() => user.value?.useBingWallpaper || false)
-const backgroundOpacity = computed(() => user.value?.backgroundOpacity || 80)
-const backgroundBlur = computed(() => user.value?.backgroundBlur || 8)
-
-// 必应壁纸 URL
-const bingWallpaperUrl = 'https://uapis.cn/api/v1/image/bing-daily'
-
-// 搜索相关
-const searchQuery = ref('')
-const selectedEngine = ref('google')
-const showSuggestions = ref(false)
-const selectedSuggestionIndex = ref(-1)
-const engineSuggestions = ref<string[]>([])
-const fetchingSuggestions = ref(false)
-
-// 搜索引擎配置
-const searchEngines = [
-  { value: 'google', label: 'Google', icon: 'i-mdi-google', url: 'https://www.google.com/search?q=' },
-  { value: 'bing', label: 'Bing', icon: 'i-mdi-microsoft-bing', url: 'https://www.bing.com/search?q=' },
-  { value: 'baidu', label: '百度', icon: 'i-mdi-web', url: 'https://www.baidu.com/s?wd=' },
-  { value: 'github', label: 'GitHub', icon: 'i-mdi-github', url: 'https://github.com/search?q=' },
-]
-
-// 防抖获取搜索引擎建议
-let fetchTimer: NodeJS.Timeout | null = null
-const debouncedFetchSuggestions = (query: string) => {
-  if (fetchTimer) {
-    clearTimeout(fetchTimer)
-  }
-
-  if (!query.trim()) {
-    engineSuggestions.value = []
-    return
-  }
-
-  fetchTimer = setTimeout(async () => {
-    fetchingSuggestions.value = true
-    try {
-      engineSuggestions.value = await fetchEngineSuggestions(query, selectedEngine.value)
-    } finally {
-      fetchingSuggestions.value = false
-    }
-  }, 300) // 300ms 防抖
-}
-
-// 计算搜索建议
-const suggestions = computed(() => {
-  return getSuggestions(
-    searchQuery.value,
-    Array.from(links.value),
-    selectedEngine.value,
-    engineSuggestions.value
-  )
+const hot = ref(false)
+const now = useNow({ interval: 1000 })
+const clock = useDateFormat(now, 'HH:mm')
+const date = useDateFormat(now, 'YYYY-MM-DD')
+const mounted = ref(false)
+const signedIn = computed(() => mounted.value && isLoggedIn.value)
+const currentUser = computed(() => signedIn.value ? user.value : null)
+const library = computed(() => signedIn.value ? links.value : [])
+const load = () => fetchLinks({ all: true })
+watch(() => currentUser.value?.id, id => {
+  switchSpace(0)
+  if (id) load()
 })
-
-// Tab 状态管理（默认显示热榜，避免 hydration mismatch）
-const activeTab = ref<'links' | 'hotboard'>('hotboard')
-const currentHotboardType = ref('weibo')
-const tabOrder = ['links', 'hotboard'] as const
-
-// 切换 Tab
-const switchTab = (tab: 'links' | 'hotboard') => {
-  activeTab.value = tab
-}
-
-const focusActiveTab = () => {
-  if (!import.meta.client) return
-  document.getElementById(`home-tab-${activeTab.value}`)?.focus()
-}
-
-const handleTabKeydown = async (event: KeyboardEvent) => {
-  const currentIndex = tabOrder.indexOf(activeTab.value)
-  let nextIndex = currentIndex
-
-  if (event.key === 'ArrowRight') {
-    nextIndex = (currentIndex + 1) % tabOrder.length
-  } else if (event.key === 'ArrowLeft') {
-    nextIndex = (currentIndex - 1 + tabOrder.length) % tabOrder.length
-  } else if (event.key === 'Home') {
-    nextIndex = 0
-  } else if (event.key === 'End') {
-    nextIndex = tabOrder.length - 1
-  } else {
-    return
-  }
-
-  event.preventDefault()
-  const nextTab = tabOrder[nextIndex]
-  if (!nextTab) return
-  switchTab(nextTab)
-  await nextTick()
-  focusActiveTab()
-}
-
-// 处理搜索
-const handleSearch = (query?: string) => {
-  const searchText = query || searchQuery.value
-  if (!searchText.trim()) return
-
-  // 添加到历史记录
-  addToHistory(searchText)
-
-  const engine = searchEngines.find(e => e.value === selectedEngine.value)
-  if (engine) {
-    window.open(engine.url + encodeURIComponent(searchText), '_blank')
-  }
-
-  // 隐藏建议列表
-  showSuggestions.value = false
-  selectedSuggestionIndex.value = -1
-}
-
-// 处理建议项点击
-const handleSuggestionClick = (suggestion: any) => {
-  if (suggestion.type === 'link' && suggestion.url) {
-    // 如果是链接建议，先打开链接
-    window.open(suggestion.url, '_blank')
-    // 异步记录点击，使用节流
-    const link = links.value.find(l => l.url === suggestion.url)
-    if (link?.id) {
-      throttledRecordClick(link.id)
-    }
-  } else {
-    // 其他建议，执行搜索
-    searchQuery.value = suggestion.text
-    handleSearch(suggestion.text)
-  }
-  showSuggestions.value = false
-}
-
-// 从历史中移除
-const handleRemoveHistory = (text: string, event: Event) => {
-  event.stopPropagation()
-  removeFromHistory(text)
-}
-
-// 键盘导航
-const handleKeyDown = (event: KeyboardEvent) => {
-  if (!showSuggestions.value || suggestions.value.length === 0) return
-
-  switch (event.key) {
-    case 'ArrowDown':
-      event.preventDefault()
-      selectedSuggestionIndex.value = Math.min(
-        selectedSuggestionIndex.value + 1,
-        suggestions.value.length - 1
-      )
-      break
-    case 'ArrowUp':
-      event.preventDefault()
-      selectedSuggestionIndex.value = Math.max(selectedSuggestionIndex.value - 1, -1)
-      break
-    case 'Enter':
-      event.preventDefault()
-      if (selectedSuggestionIndex.value >= 0) {
-        handleSuggestionClick(suggestions.value[selectedSuggestionIndex.value])
-      } else {
-        handleSearch()
-      }
-      break
-    case 'Escape':
-      showSuggestions.value = false
-      selectedSuggestionIndex.value = -1
-      break
-  }
-}
-
-// 输入框聚焦
-const handleInputFocus = () => {
-  showSuggestions.value = true
-  selectedSuggestionIndex.value = -1
-}
-
-// 输入变化
-const handleInputChange = () => {
-  showSuggestions.value = true
-  selectedSuggestionIndex.value = -1
-  // 获取搜索引擎建议
-  debouncedFetchSuggestions(searchQuery.value)
-}
-
-// 切换搜索引擎时重新获取建议
-watch(selectedEngine, () => {
-  if (searchQuery.value.trim()) {
-    debouncedFetchSuggestions(searchQuery.value)
-  }
-})
-
-// 点击外部关闭建议
-const searchContainerRef = ref<HTMLElement | null>(null)
-const handleDocumentClick = (e: MouseEvent) => {
-  if (searchContainerRef.value && !searchContainerRef.value.contains(e.target as Node)) {
-    showSuggestions.value = false
-  }
-}
-
 onMounted(() => {
-  if (process.client) {
-    document.addEventListener('click', handleDocumentClick)
-  }
+  mounted.value = true
 })
+const menu = computed(() => [
+  [{ label: currentUser.value?.name || currentUser.value?.email || '我的账户', type: 'label' as const }],
+  [
+    { label: '我的工作台', icon: 'i-lucide-panels-top-left', to: '/admin' },
+    { label: '管理收藏', icon: 'i-lucide-bookmark', to: '/admin/links' },
+    { label: '个人信息', icon: 'i-lucide-user', to: '/admin/profile' },
+    { label: '设置', icon: 'i-lucide-settings', to: '/admin/settings' },
+  ],
+  [{ label: '退出登录', icon: 'i-lucide-log-out', onSelect: logout }],
+])
 
-// 清理定时器
-onUnmounted(() => {
-  if (process.client) {
-    document.removeEventListener('click', handleDocumentClick)
+const scene = useLocalStorage('lantern:scene', 'personal', { initOnMounted: true })
+const personalImage = computed(() => currentUser.value?.useBingWallpaper
+  ? 'https://uapis.cn/api/v1/image/bing-daily' : currentUser.value?.homeBackground)
+const scenes = computed(() => [
+  ...(personalImage.value ? [{ id: 'personal', name: '我的壁纸' }] : []),
+  { id: 'lake', name: '晨雾湖畔' }, { id: 'mist', name: '云杉渐变' }, { id: 'plain', name: '纯色' },
+])
+const selected = computed(() => scenes.value.some(option => option.id === scene.value) ? scene.value : 'lake')
+
+const space = ref(0)
+const page = ref(0)
+const narrow = useMediaQuery('(max-width: 740px)')
+const tall = useMediaQuery('(min-height: 760px)')
+const extraTall = useMediaQuery('(min-height: 980px)')
+const columns = computed(() => narrow.value ? 4 : 8)
+const rows = computed(() => extraTall.value ? 4 : tall.value ? 3 : 2)
+// Reserve the final slot for the add button.
+const pageSize = computed(() => columns.value * rows.value - 1)
+const dock = ref<HTMLElement>()
+const shortcuts = ref<HTMLElement>()
+const spaces = computed(() => {
+  if (!signedIn.value) return startSpaces
+  const all = library.value
+  const groups = new Map<string, Shortcut[]>()
+  for (const link of all) {
+    const category = link.category || '未分类'
+    if (!groups.has(category)) groups.set(category, [])
+    groups.get(category)!.push(link)
   }
-  if (fetchTimer) {
-    clearTimeout(fetchTimer)
-  }
+  return [
+    { name: '常用', icon: 'i-lucide-layout-grid', items: [...all].sort((a, b) => b.clicks - a.clicks).slice(0, pageSize.value) },
+    { name: '全部', icon: 'i-lucide-bookmark', items: all },
+    ...Array.from(groups, ([name, items]) => ({ name, items, icon: 'i-lucide-folder' })),
+  ]
 })
-
-// 节流记录点击（用于搜索建议中的链接点击）
-const throttledRecordClick = useThrottleFn((linkId: number) => {
-  recordClick(linkId)
-}, 1000)
-
-// 悬浮菜单状态
-const showFloatingMenu = ref(false)
-
-// 处理登出
-const handleLogout = () => {
-  showFloatingMenu.value = false
-  logout()
-  toast.add({
-    title: '已退出登录',
-    description: '期待您的再次访问',
-    color: 'info',
+const current = computed(() => spaces.value[space.value] ?? spaces.value[0]!)
+const pageCount = computed(() => Math.ceil(current.value.items.length / pageSize.value))
+const visible = computed(() => {
+  const start = page.value * pageSize.value
+  return current.value.items.slice(start, start + pageSize.value)
+})
+watch(pageSize, (size, previous) => {
+  // Keep the first visible bookmark on screen when the viewport changes.
+  page.value = Math.floor(page.value * previous / size)
+})
+function switchSpace(index: number) {
+  space.value = (index + spaces.value.length) % spaces.value.length
+  page.value = 0
+  nextTick(() => {
+    const target = dock.value?.children[space.value]
+    if (dock.value && target instanceof HTMLElement) {
+      dock.value.scrollLeft += target.getBoundingClientRect().left - dock.value.getBoundingClientRect().left - (dock.value.clientWidth - target.clientWidth) / 2
+    }
   })
-  // 不跳转，留在首页
 }
-
-
-// 客户端初始化：加载数据并根据登录状态切换 Tab
-onMounted(() => {
-  // 如果已登录，切换到我的链接并加载数据
-  if (isLoggedIn.value) {
-    activeTab.value = 'links'
-    fetchLinks({ all: true })  // 首页获取全部数据，用于搜索建议
+function cycle(direction: number) {
+  switchSpace(space.value + direction)
+  if (dock.value?.contains(document.activeElement)) {
+    const button = dock.value.children[space.value]
+    if (button instanceof HTMLElement) button.focus()
   }
-  // 加载公开链接推荐（所有用户都可以看）
-  fetchPublicLinks({ sort: 'popular', limit: 12 })
-  // 获取一言
-  fetchSaying()
-})
-
-// 监听登录状态变化
-watch(isLoggedIn, (newVal) => {
-  if (newVal) {
-    fetchLinks({ all: true })  // 首页获取全部数据
-  }
-})
-
-// 公开链接推荐的排序
-const publicSortBy = ref<'popular' | 'recent'>('popular')
-
-// 切换排序方式
-const handlePublicSortChange = (sort: 'popular' | 'recent') => {
-  publicSortBy.value = sort
-  fetchPublicLinks({ sort, limit: 12 })
 }
-
-// 处理公开链接点击
-const handlePublicLinkClick = (link: any) => {
-  window.open(link.url, '_blank')
+onKeyStroke(['ArrowLeft', 'ArrowRight'], event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || document.querySelector('[role="dialog"], [role="menu"], [data-state="open"]')) return
+  if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable]')) return
+  event.preventDefault()
+  cycle(event.key === 'ArrowRight' ? 1 : -1)
+})
+useSwipe(shortcuts, { threshold: 50, onSwipeEnd(_, direction) {
+  if (direction === 'left' || direction === 'right') cycle(direction === 'left' ? 1 : -1)
+} })
+let lastWheel = 0
+function scrollSpaces(event: WheelEvent) {
+  if (Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return
+  event.preventDefault()
+  if (event.timeStamp - lastWheel > 220) cycle(Math.sign(event.deltaX))
+  lastWheel = event.timeStamp
+}
+const addUrl = computed(() => signedIn.value ? '/admin/links?action=add' : '/login?redirect=/admin/links%3Faction%3Dadd')
+function visit(site: Shortcut) {
+  if (site.id && signedIn.value) recordClick(site.id)
+}
+function handleImageError() {
+  scene.value = 'lake'
+  toast.add({ title: '壁纸加载失败，已切换至晨雾湖畔', color: 'warning' })
 }
 </script>
 
-<style scoped>
-/* Tab 切换过渡 */
-.tab-fade-enter-active,
-.tab-fade-leave-active {
-  transition: opacity 0.25s ease, transform 0.25s ease;
-}
-.tab-fade-enter-from {
-  opacity: 0;
-  transform: translateY(8px);
-}
-.tab-fade-leave-to {
-  opacity: 0;
-  transform: translateY(-8px);
-}
-</style>
-
 <template>
-  <div class="min-h-screen relative"
-    :class="{ 'bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800': !homeBackground && !useBingWallpaper }">
-    <!-- 必应壁纸背景层 -->
-    <div v-if="useBingWallpaper" class="fixed inset-0 z-0"
-      :style="{ backgroundImage: `url(${bingWallpaperUrl})`, backgroundSize: 'cover', backgroundPosition: 'center', backgroundRepeat: 'no-repeat' }">
-      <!-- 半透明遮罩层，使用用户配置的透明度和模糊度 -->
-      <div class="absolute inset-0 bg-white dark:bg-gray-900" :style="{
-        opacity: backgroundOpacity / 100,
-        backdropFilter: `blur(${backgroundBlur}px)`,
-        WebkitBackdropFilter: `blur(${backgroundBlur}px)`
-      }"></div>
-    </div>
-
-    <!-- 自定义背景层 -->
-    <div v-else-if="homeBackground" class="fixed inset-0 z-0"
-      :style="{ backgroundImage: `url(${homeBackground})`, backgroundSize: 'cover', backgroundPosition: 'center', backgroundRepeat: 'no-repeat' }">
-      <!-- 半透明遮罩层，使用用户配置的透明度和模糊度 -->
-      <div class="absolute inset-0 bg-white dark:bg-gray-900" :style="{
-        opacity: backgroundOpacity / 100,
-        backdropFilter: `blur(${backgroundBlur}px)`,
-        WebkitBackdropFilter: `blur(${backgroundBlur}px)`
-      }"></div>
-    </div>
-
-    <!-- 主要内容区域 -->
-    <main class="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8 animate-fade-in">
-      <!-- 搜索区域 -->
-      <div class="mx-auto mb-10 max-w-5xl sm:mb-12 animate-fade-in-down">
-        <!-- 搜索框 -->
-        <div ref="searchContainerRef"
-          class="relative z-50 rounded-2xl border border-primary-100 bg-white/95 p-4 shadow-lg backdrop-blur-sm dark:border-primary-700 dark:bg-primary-800/70 sm:p-6 lg:p-8">
-          <form @submit.prevent="handleSearch()" class="space-y-4 sm:space-y-5">
-            <!-- 搜索引擎选择 -->
-            <div class="-mx-1 flex items-center gap-2 overflow-x-auto px-1 pb-1 sm:flex-wrap sm:justify-center sm:overflow-visible sm:pb-0 animate-fade-in animate-delay-100">
-              <UButton v-for="engine in searchEngines" :key="engine.value"
-                :variant="selectedEngine === engine.value ? 'solid' : 'outline'"
-                :color="selectedEngine === engine.value ? 'primary' : 'neutral'" size="sm"
-                @click="selectedEngine = engine.value" class="min-h-10 shrink-0 transition-colors duration-200">
-                <span class="flex items-center gap-2">
-                  <UIcon :name="engine.icon" />
-                  {{ engine.label }}
-                </span>
-              </UButton>
-            </div>
-
-            <!-- 搜索输入框 -->
-            <div class="relative animate-fade-in animate-delay-200">
-              <div class="flex flex-col gap-3 sm:flex-row sm:gap-2">
-                <UInput v-model="searchQuery" size="xl" placeholder="输入搜索内容，支持历史记录和链接匹配..."
-                  class="min-w-0 flex-1 transition-colors duration-200" icon="i-mdi-magnify"
-                  role="combobox" aria-autocomplete="list" aria-controls="search-suggestions"
-                  :aria-expanded="showSuggestions && suggestions.length > 0"
-                  :aria-activedescendant="selectedSuggestionIndex >= 0 ? `search-suggestion-${selectedSuggestionIndex}` : undefined"
-                  @focus="handleInputFocus" @input="handleInputChange" @keydown="handleKeyDown" />
-                <UButton type="submit" size="xl"
-                  class="btn-accent w-full justify-center px-8 font-bold text-lg transition-colors duration-200 sm:w-auto"
-                  :disabled="!searchQuery.trim()">
-                  <span class="flex items-center gap-2">
-                    <UIcon name="i-mdi-magnify" class="text-2xl" />
-                    <span>搜索</span>
-                  </span>
-                </UButton>
-              </div>
-
-              <!-- 搜索建议下拉列表 -->
-              <div v-if="showSuggestions && suggestions.length > 0" id="search-suggestions" role="listbox"
-                aria-label="搜索建议"
-                class="absolute top-full left-0 right-0 mt-2 max-h-96 overflow-y-auto rounded-xl border border-gray-200 bg-white shadow-xl dark:border-gray-700 dark:bg-gray-800 sm:right-14 z-[100]">
-                <!-- 建议列表 -->
-                <div class="py-2">
-                  <div v-for="(suggestion, index) in suggestions"
-                    :key="`${suggestion.type}-${suggestion.text}-${index}`"
-                    class="flex items-center gap-2 px-2">
-                    <button
-                      :id="`search-suggestion-${index}`"
-                      type="button"
-                      role="option"
-                      :aria-selected="index === selectedSuggestionIndex"
-                      class="min-w-0 flex-1 rounded-lg px-2 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/60"
-                      :class="index === selectedSuggestionIndex
-                        ? 'ring-1 ring-primary-500/50 bg-primary-50 dark:bg-primary-900/30'
-                        : 'hover:bg-gray-100 dark:hover:bg-gray-700'"
-                      @click="handleSuggestionClick(suggestion)"
-                    >
-                      <div class="flex items-center gap-3 min-w-0">
-                        <!-- 图标 -->
-                        <div class="flex-shrink-0">
-                          <img v-if="suggestion.type === 'link' && suggestion.icon && !suggestion.icon.startsWith('i-')"
-                            :src="suggestion.icon" :alt="`${suggestion.text} 图标`" class="w-6 h-6 rounded"
-                            @error="(e) => (e.target as HTMLImageElement).style.display = 'none'" />
-                          <UIcon v-else :name="suggestion.icon || 'i-mdi-magnify'" class="text-xl" :class="{
-                            'text-gray-500': suggestion.type === 'history',
-                            'text-primary-500': suggestion.type === 'link',
-                            'text-primary': suggestion.type === 'suggestion',
-                          }" />
-                        </div>
-
-                        <!-- 文本内容 -->
-                        <div class="flex-1 min-w-0">
-                          <div class="flex items-center gap-2">
-                            <span class="text-sm font-medium truncate">{{ suggestion.text }}</span>
-                            <UBadge v-if="suggestion.type === 'link'" size="xs" color="info" variant="subtle">
-                              链接
-                            </UBadge>
-                            <UBadge v-else-if="suggestion.type === 'history'" size="xs" color="neutral" variant="subtle">
-                              历史
-                            </UBadge>
-                            <UBadge v-else-if="suggestion.type === 'engine'" size="xs" color="primary" variant="subtle">
-                              {{searchEngines.find(e => e.value === selectedEngine)?.label}}
-                            </UBadge>
-                          </div>
-                          <p v-if="suggestion.category" class="text-xs text-gray-500 dark:text-gray-400 truncate mt-0.5">
-                            {{ suggestion.category }}
-                          </p>
-                        </div>
-                      </div>
-                    </button>
-
-                    <!-- 操作按钮 -->
-                    <div class="flex-shrink-0 pr-2">
-                      <UButton v-if="suggestion.type === 'history'" size="xs" color="neutral" variant="ghost"
-                        icon="i-mdi-close" :aria-label="`删除历史记录：${suggestion.text}`"
-                        @click="handleRemoveHistory(suggestion.text, $event)" />
-                      <UIcon v-else-if="suggestion.type === 'link'" name="i-mdi-open-in-new" class="text-gray-400" />
-                    </div>
-                  </div>
-                </div>
-
-                <!-- 底部操作栏 -->
-                <div v-if="searchHistory.length > 0"
-                  class="border-t border-gray-200 dark:border-gray-700 px-4 py-2 bg-gray-50 dark:bg-gray-900 flex items-center justify-between">
-                  <span class="text-xs text-gray-500 dark:text-gray-400">
-                    共 {{ searchHistory.length }} 条历史记录
-                  </span>
-                  <UButton size="xs" color="neutral" variant="ghost" @click="clearHistory(); showSuggestions = false">
-                    清除历史
-                  </UButton>
-                </div>
-              </div>
-            </div>
-          </form>
-        </div>
-
-        <!-- 一言 -->
-        <div v-if="saying || loadingSaying" class="mt-6 text-center animate-fade-in animate-delay-300">
-          <!-- 加载状态 -->
-          <div v-if="loadingSaying && !saying" class="text-gray-500 dark:text-gray-400">
-            <UIcon name="i-mdi-loading" class="animate-spin text-2xl" />
-          </div>
-
-          <!-- 一言内容 - 使用 TextType 组件 -->
-          <TextType v-else-if="saying" :key="saying" :text="saying" :loop="false" :typing-speed="80" :show-cursor="true"
-            :cursor-character="'|'" :cursor-blink-duration="0.5"
-            class-name="text-lg md:text-xl leading-relaxed font-serif italic px-4 text-gray-800 dark:text-gray-100"
-            cursor-class-name="text-primary-600 dark:text-primary-400" />
-        </div>
+  <div class="start" :class="[`scene-${selected}`, { scenic: selected === 'lake' || selected === 'personal', dense: current.items.length > 7 }]">
+    <img v-if="selected === 'lake'" class="wallpaper" src="/daybreak.webp" fetchpriority="high" alt="" />
+    <template v-if="selected === 'personal' && personalImage">
+      <img class="wallpaper" :src="personalImage" alt="" :style="{ filter: `blur(${currentUser?.backgroundBlur ?? 8}px)` }" @error="handleImageError" />
+      <div class="wallpaper" :style="{ background: 'var(--ll-bg)', opacity: (currentUser?.backgroundOpacity ?? 80) / 100 }" />
+    </template>
+    <header class="topbar">
+      <div class="identity">
+        <h1><LanternMark class="size-9" /><span>LinkLantern</span></h1>
+        <HomeWeather />
       </div>
+      <nav aria-label="首页导航">
+        <NuxtLink to="/discover" aria-label="发现网站"><UIcon name="i-lucide-compass" /><span class="nav-label">发现</span></NuxtLink>
+        <USlideover v-model:open="hot" title="实时热榜" description="切换平台，查看最新话题" :ui="{ content: 'max-w-lg' }">
+          <button type="button" aria-label="实时热榜"><UIcon name="i-lucide-flame" /><span class="nav-label">热榜</span></button>
+          <template #body><HotboardList /></template>
+        </USlideover>
+        <i aria-hidden="true"></i>
+        <ColorModeToggle />
+        <NuxtLink v-if="signedIn" to="/admin/links" aria-label="管理收藏" title="管理收藏"><UIcon name="i-lucide-bookmark" /></NuxtLink>
+        <UDropdownMenu v-if="signedIn" :items="menu" :content="{ align: 'end' }">
+          <button type="button" aria-label="打开账户菜单"><UAvatar :src="currentUser?.avatar || undefined" :alt="currentUser?.name || currentUser?.email" /></button>
+        </UDropdownMenu>
+        <NuxtLink v-else class="sign-in" to="/login"><UIcon name="i-lucide-user-round" />登录</NuxtLink>
+      </nav>
+    </header>
 
-      <!-- 已登录用户：Tab 切换显示内容 -->
-      <div v-if="isLoggedIn" class="relative z-10 animate-fade-in-up animate-delay-300">
-        <!-- Tab 导航 -->
-        <div class="mb-6 border-b border-gray-200 dark:border-gray-700">
-          <div class="-mx-4 flex gap-2 overflow-x-auto px-4 sm:mx-0 sm:px-0" role="tablist" aria-label="首页内容" @keydown="handleTabKeydown">
-            <button id="home-tab-links" class="relative min-h-11 shrink-0 px-3 py-3 font-medium transition-colors sm:px-4" role="tab"
-              aria-controls="home-panel-links" :aria-selected="activeTab === 'links'" :tabindex="activeTab === 'links' ? 0 : -1"
-              :class="activeTab === 'links'
-              ? 'text-primary border-b-2 border-primary'
-              : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100'"
-              @click="switchTab('links')">
-              <div class="flex items-center gap-2">
-                <UIcon name="i-mdi-link-variant" class="text-xl" />
-                <span>我的链接</span>
-                <UBadge size="xs" color="neutral" variant="subtle">{{ links.length }}</UBadge>
-              </div>
-            </button>
-
-            <button id="home-tab-hotboard" class="relative min-h-11 shrink-0 px-3 py-3 font-medium transition-colors sm:px-4" role="tab"
-              aria-controls="home-panel-hotboard" :aria-selected="activeTab === 'hotboard'" :tabindex="activeTab === 'hotboard' ? 0 : -1"
-              :class="activeTab === 'hotboard'
-              ? 'text-primary border-b-2 border-primary'
-              : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100'"
-              @click="switchTab('hotboard')">
-              <div class="flex items-center gap-2">
-                <UIcon name="i-mdi-fire" class="text-xl" />
-                <span>热点榜</span>
-              </div>
-            </button>
-          </div>
-        </div>
-        <!-- Tab 内容（带过渡） -->
-        <Transition name="tab-fade" mode="out-in">
-          <div :key="activeTab" class="min-w-0">
-            <div v-if="activeTab === 'links'" id="home-panel-links" role="tabpanel" aria-labelledby="home-tab-links">
-              <MyLinksList />
-            </div>
-            <div v-else id="home-panel-hotboard" role="tabpanel" aria-labelledby="home-tab-hotboard">
-              <HotboardList :default-platform="currentHotboardType" />
-            </div>
-          </div>
-        </Transition>
+    <main class="stage">
+      <div class="clock">
+        <ClientOnly>
+          <time :datetime="clock">{{ clock }}</time>
+          <LazyHomeCalendar :today="date" />
+        </ClientOnly>
       </div>
-
-      <!-- 未登录用户：显示功能介绍 -->
-      <div v-else>
-        <!-- Hero Section -->
-        <div class="mx-auto mb-10 max-w-3xl text-center sm:mb-12">
-          <img
-            :src="logoImg"
-            alt="LinkLantern"
-            class="mx-auto mb-5 h-16 w-auto object-contain animate-fade-in sm:mb-6 sm:h-20"
-          />
-          <h2 class="mb-3 text-3xl font-bold text-gray-900 dark:text-white sm:text-4xl md:text-5xl">
-            个人网页导航
-          </h2>
-          <p class="mx-auto mb-6 max-w-2xl text-base leading-relaxed text-gray-600 dark:text-gray-400 sm:mb-8 sm:text-xl">
-            收藏和管理您最喜欢的网站链接，打造专属的个人导航页面
-          </p>
-
-          <!-- CTA 按钮 -->
-          <div class="flex flex-col items-stretch justify-center gap-3 sm:flex-row sm:items-center sm:gap-4">
-            <UButton to="/register" size="xl" color="primary" icon="i-mdi-rocket-launch" class="justify-center">
-              立即开始
-            </UButton>
-            <UButton to="/login" size="xl" variant="ghost" icon="i-mdi-login" class="justify-center">
-              登录账户
-            </UButton>
-          </div>
+      <SearchLauncher :library="library" />
+      <section ref="shortcuts" class="shortcuts" :aria-label="`${current.name}网站`" @wheel="scrollSpaces">
+        <div v-if="signedIn && error" class="load-error">无法加载收藏 <button @click="load">重试</button></div>
+        <div v-else-if="signedIn && loading" class="sites" aria-label="正在加载收藏" aria-busy="true"><USkeleton v-for="n in 8" :key="n" class="size-14 rounded-2xl" /></div>
+        <div v-else :key="`${space}:${page}:${signedIn}`" class="sites">
+          <a v-for="site in visible" :key="site.id ?? site.url" :href="site.url" target="_blank" rel="noopener noreferrer" :title="site.title" @click="visit(site)">
+            <span class="tile"><ShortcutIcon :item="site" /></span>
+            <span class="label">{{ site.title }}</span>
+          </a>
+          <NuxtLink :to="addUrl" aria-label="添加收藏" class="add">
+            <span class="tile"><UIcon name="i-lucide-plus" /></span><span class="label">添加</span>
+          </NuxtLink>
+          <NuxtLink v-if="signedIn && !library.length" to="/admin/links"><span class="tile"><UIcon name="i-lucide-import" /></span><span class="label">导入书签</span></NuxtLink>
         </div>
-
-      </div>
-
-      <!-- 网页推荐部分（所有用户都可见） -->
-      <div class="mt-10 sm:mt-12">
-        <!-- 添加背景容器以提高可读性 -->
-        <div class="rounded-2xl border border-primary-100 bg-white/85 p-4 shadow-md backdrop-blur-sm dark:border-primary-800 dark:bg-primary-900/45 sm:p-6">
-          <!-- 标题和控制栏 -->
-          <div class="mb-6 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <div class="min-w-0">
-              <h2 class="text-2xl font-bold mb-1 flex items-center gap-2">
-                <UIcon name="i-mdi-star-circle" class="text-accent-500" />
-                网页推荐
-              </h2>
-              <p class="text-gray-600 dark:text-gray-400">
-                发现其他用户分享的优质链接
-              </p>
-            </div>
-
-            <!-- 排序和筛选 -->
-            <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
-              <!-- 排序方式 -->
-              <div class="grid grid-cols-2 gap-2 sm:flex sm:items-center">
-                <UButton size="sm" :variant="publicSortBy === 'popular' ? 'solid' : 'outline'"
-                  :color="publicSortBy === 'popular' ? 'primary' : 'neutral'" icon="i-mdi-fire"
-                  class="justify-center"
-                  @click="handlePublicSortChange('popular')">
-                  热门
-                </UButton>
-                <UButton size="sm" :variant="publicSortBy === 'recent' ? 'solid' : 'outline'"
-                  :color="publicSortBy === 'recent' ? 'primary' : 'neutral'" icon="i-mdi-clock"
-                  class="justify-center"
-                  @click="handlePublicSortChange('recent')">
-                  最新
-                </UButton>
-              </div>
-            </div>
-          </div>
-
-          <!-- 加载状态 -->
-          <div v-if="loadingPublic" class="text-center py-12">
-            <UIcon name="i-mdi-loading" class="animate-spin text-4xl text-primary" />
-            <p class="mt-4 text-gray-600 dark:text-gray-400">加载推荐中...</p>
-          </div>
-
-          <!-- 空状态 -->
-          <div v-else-if="publicLinks.length === 0" class="text-center py-12">
-            <div class="inline-block p-4 bg-primary-100 dark:bg-primary-800 rounded-full mb-4">
-              <UIcon name="i-mdi-web-off" class="text-5xl text-primary-500 dark:text-primary-400" />
-            </div>
-            <h3 class="text-xl font-semibold mb-2 text-gray-900 dark:text-white">暂无公开推荐</h3>
-            <p class="text-gray-600 dark:text-gray-400 mb-6">
-              还没有用户分享链接，成为第一个分享者吧！
-            </p>
-            <UButton to="/register" size="lg" color="primary" icon="i-mdi-star-plus" class="shadow-lg">
-              注册并分享链接
-            </UButton>
-          </div>
-
-          <!-- 推荐链接网格 -->
-          <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3 xl:grid-cols-4">
-            <UCard v-for="link in publicLinks" :key="link.id"
-              class="cursor-pointer group transition-shadow duration-200 hover:shadow-lg"
-              @click="handlePublicLinkClick(link)">
-              <div class="flex flex-col h-full">
-                <!-- 图标和标题 -->
-                <div class="flex items-start gap-3 mb-3">
-                  <div
-                    class="w-12 h-12 bg-gradient-to-br from-primary-100 to-accent-100 dark:from-primary-800 dark:to-accent-900/30 rounded-lg flex items-center justify-center flex-shrink-0 transition-colors">
-                    <img v-if="link.icon" :src="link.icon" :alt="link.title" class="w-8 h-8 rounded"
-                      @error="(e) => (e.target as HTMLImageElement).style.display = 'none'" />
-                    <UIcon v-else name="i-mdi-web" class="text-2xl text-primary-600 dark:text-primary-400" />
-                  </div>
-                  <div class="flex-1 min-w-0">
-                    <h3
-                      class="font-semibold text-gray-900 dark:text-white truncate group-hover:text-primary transition-colors">
-                      {{ link.title }}
-                    </h3>
-                    <p v-if="link.category" class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                      {{ link.category }}
-                    </p>
-                  </div>
-                </div>
-
-                <!-- 描述 -->
-                <p v-if="link.description" class="text-sm text-gray-600 dark:text-gray-400 line-clamp-2 mb-3 flex-1">
-                  {{ link.description }}
-                </p>
-
-                <!-- 底部信息 -->
-                <div class="flex flex-col gap-2 pt-3 border-t border-gray-200 dark:border-gray-700">
-                  <!-- 分享者信息 -->
-                  <div class="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
-                    <UIcon name="i-mdi-account-circle" />
-                    <span class="truncate">
-                      {{ link.sharedBy.name }}
-                    </span>
-                  </div>
-                  <!-- 统计信息 -->
-                  <div class="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-                    <span class="flex items-center gap-1">
-                      <UIcon name="i-mdi-chart-line" />
-                      {{ link.clicks }} 次点击
-                    </span>
-                    <span class="flex items-center gap-1">
-                      <UIcon name="i-mdi-earth" />
-                      公开分享
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </UCard>
-          </div>
+        <div v-if="pageCount > 1" class="pages">
+          <button :disabled="!page" aria-label="上一页" @click="page--"><UIcon name="i-lucide-chevron-left" /></button>
+          <span aria-live="polite">{{ page + 1 }} / {{ pageCount }}</span>
+          <button :disabled="page + 1 === pageCount" aria-label="下一页" @click="page++"><UIcon name="i-lucide-chevron-right" /></button>
         </div>
-        <!-- 背景容器结束 -->
-      </div>
+      </section>
     </main>
 
-    <!-- 底部 -->
-    <footer class="border-t border-gray-200 dark:border-gray-800 mt-16 bg-white/80 dark:bg-primary-900/80 backdrop-blur-sm">
-      <div class="container mx-auto px-4 py-8">
-        <div class="text-center text-gray-600 dark:text-gray-400">
-          <a class="mt-2 text-sm hover:text-primary transition-colors" href="https://github.com/wkif/LinkLantern" target="_blank">
-            LinkLantern © {{ new Date().getFullYear() }}
-          </a>
-        </div>
-      </div>
-    </footer>
-
-    <!-- 右下角悬浮菜单（含安全区） -->
-    <div class="fixed z-50 right-6 bottom-6 sm:right-8 sm:bottom-8 pb-[env(safe-area-inset-bottom)] pr-[env(safe-area-inset-right)]">
-      <!-- 未登录状态 -->
-      <template v-if="!isLoggedIn">
-        <div class="flex flex-col gap-3 animate-scale-in">
-          <!-- 深色模式切换按钮 -->
-          <ColorModeToggle />
-
-          <UButton to="/register" class="btn-accent shadow-xl transition-colors duration-200"
-            size="xl" icon="i-mdi-account-plus">
-            注册
-          </UButton>
-          <UButton to="/login" color="primary" variant="solid" size="lg" icon="i-mdi-login"
-            class="shadow-lg transition-colors duration-200">
-            登录
-          </UButton>
-        </div>
-      </template>
-
-      <!-- 已登录状态 - 悬浮菜单 -->
-      <template v-else>
-        <div class="relative flex items-center justify-center">
-          <!-- 主菜单按钮 -->
-          <UButton @click="showFloatingMenu = !showFloatingMenu"
-            class="w-16 h-16 rounded-full shadow-xl gradient-bg transition-shadow duration-200 flex items-center justify-center p-0"
-            :class="{ 'ring-4 ring-accent-400': showFloatingMenu }">
-            <UAvatar :src="user?.avatar" :alt="user?.name || user?.email" size="md"
-              class="flex items-center justify-center bg-58495A">
-              <template v-if="!user?.avatar">
-                <span class="text-white font-bold text-xl">
-                  {{ (user?.name || user?.email || 'U').charAt(0).toUpperCase() }}
-                </span>
-              </template>
-            </UAvatar>
-          </UButton>
-
-          <!-- 展开的菜单项 -->
-          <transition enter-active-class="transition duration-200 ease-out"
-            enter-from-class="opacity-0 scale-95 translate-y-4" enter-to-class="opacity-100 scale-100 translate-y-0"
-            leave-active-class="transition duration-150 ease-in" leave-from-class="opacity-100 scale-100 translate-y-0"
-            leave-to-class="opacity-0 scale-95 translate-y-4">
-            <div v-if="showFloatingMenu" class="absolute bottom-20 right-0 flex flex-col gap-2 min-w-[200px]">
-              <!-- 用户信息卡片 -->
-              <UCard
-                class="bg-white/95 dark:bg-primary-800/95 backdrop-blur-md shadow-xl border-2 dark:border-primary-700">
-                <div class="text-center pb-3 border-b border-primary-200 dark:border-primary-700">
-                  <p class="font-semibold text-primary-700 dark:text-primary-300 truncate">
-                    {{ user?.name || '未设置用户名' }}
-                  </p>
-                  <p class="text-xs text-secondary-600 dark:text-secondary-400 truncate">
-                    {{ user?.email }}
-                  </p>
-                </div>
-
-                <div class="space-y-2 mt-3">
-                  <UButton to="/admin" variant="soft" color="primary" block icon="i-mdi-view-dashboard"
-                    @click="showFloatingMenu = false" class="transition-colors duration-200">
-                    管理后台
-                  </UButton>
-
-                  <UButton to="/admin/links" variant="soft" color="primary" block icon="i-mdi-link-variant"
-                    @click="showFloatingMenu = false" class="transition-colors duration-200">
-                    我的链接
-                  </UButton>
-
-                  <UButton to="/admin/profile" variant="soft" color="primary" block icon="i-mdi-account"
-                    @click="showFloatingMenu = false" class="transition-colors duration-200">
-                    个人信息
-                  </UButton>
-
-                  <UDivider />
-
-                  <!-- 深色模式切换 -->
-                  <div class="flex items-center justify-between px-3 py-2">
-                    <ColorModeToggle />
-                  </div>
-
-                  <UDivider />
-
-                  <UButton variant="soft" color="error" block icon="i-mdi-logout" @click="handleLogout"
-                    class="transition-colors duration-200">
-                    退出登录
-                  </UButton>
-                </div>
-              </UCard>
+    <footer>
+      <nav ref="dock" class="dock" aria-label="切换空间">
+        <button v-for="(item, index) in spaces" :key="index" type="button" :aria-pressed="space === index" :title="item.name" @click="switchSpace(index)">
+          <UIcon :name="item.icon" /><span>{{ item.name }}</span>
+        </button>
+      </nav>
+      <div class="saying" role="group" aria-label="一言">
+        <UPopover v-model:open="sayingOpen" :content="{ side: 'top', align: 'start', sideOffset: 10, collisionPadding: 12 }">
+          <button type="button" class="saying-text" :title="`查看全文和切换来源：${sayingSource.name}`" aria-label="查看一言和切换来源">
+            <span aria-live="polite">{{ saying?.text || (refreshing || !mounted ? '正在获取一言…' : '一言暂不可用，点击切换来源') }}</span>
+            <UIcon name="i-lucide-chevron-down" class="size-3.5 shrink-0" />
+          </button>
+          <template #content>
+            <div class="w-76 max-w-[calc(100vw-2rem)] p-4">
+              <blockquote v-if="saying" class="mb-4 text-sm leading-relaxed">
+                {{ saying.text }}
+                <cite v-if="saying.author || saying.work" class="mt-2 block text-xs text-muted not-italic">
+                  {{ saying.author }}<template v-if="saying.work">《{{ saying.work }}》</template>
+                </cite>
+              </blockquote>
+              <h2 class="mb-1 text-xs font-medium text-muted">一言来源</h2>
+              <button v-for="item in sayingSources" :key="item.id" type="button"
+                class="flex w-full items-center justify-between rounded-lg p-2 text-sm hover:bg-muted"
+                :aria-pressed="sayingSource.id === item.id" @click="preferredSaying = item.id; sayingOpen = false">
+                {{ item.name }}<UIcon v-if="sayingSource.id === item.id" name="i-lucide-check" class="text-primary" />
+              </button>
             </div>
-          </transition>
-        </div>
-      </template>
-    </div>
-
-    <!-- 点击外部关闭悬浮菜单 -->
-    <div v-if="showFloatingMenu" class="fixed inset-0 z-40" @click="showFloatingMenu = false"></div>
+          </template>
+        </UPopover>
+        <button type="button" class="refresh-saying" title="换一句" aria-label="刷新一言" :disabled="refreshing" :aria-busy="refreshing" @click="fetchSaying">
+          <UIcon name="i-lucide-refresh-cw" class="size-4" :class="{ 'motion-safe:animate-spin': refreshing }" />
+        </button>
+      </div>
+      <UPopover :content="{ side: 'top', align: 'end', sideOffset: 14 }">
+        <button type="button" class="customize" aria-label="自定义主页" title="自定义主页"><UIcon name="i-lucide-sliders-horizontal" /></button>
+        <template #content>
+          <div class="w-64 p-4">
+            <h2 class="mb-3 text-sm font-semibold">主页背景</h2>
+            <button v-for="option in scenes" :key="option.id" class="flex w-full items-center gap-3 rounded-lg p-2 text-sm hover:bg-muted" :aria-pressed="selected === option.id" @click="scene = option.id">
+              <span class="swatch" :class="`scene-${option.id}`"><img v-if="option.id === 'lake' || option.id === 'personal'" :src="option.id === 'lake' ? '/daybreak.webp' : personalImage" alt="" /></span>
+              {{ option.name }} <UIcon v-if="selected === option.id" name="i-lucide-check" class="ml-auto text-primary" />
+            </button>
+            <NuxtLink class="mt-3 flex items-center justify-between border-t border-default px-2 pt-3 text-sm" :to="signedIn ? '/admin/settings' : '/login?redirect=/admin/settings'">
+              {{ signedIn ? '更多背景设置' : '登录后上传壁纸' }}<UIcon name="i-lucide-arrow-up-right" />
+            </NuxtLink>
+          </div>
+        </template>
+      </UPopover>
+    </footer>
   </div>
 </template>
 
 <style scoped>
-/* 自定义样式 */
+.start { position: relative; isolation: isolate; display: flex; flex-direction: column; min-height: 100svh; color: var(--ll-text); background-color: var(--ll-bg); }
+.wallpaper, .scenic::before { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; z-index: -2; }
+.scenic::before { content: ''; z-index: -1; background: linear-gradient(to bottom, oklch(0.97 0.01 185 / .18), transparent 38%, oklch(0.13 0.04 185 / .22) 65%, transparent 77%, oklch(0.14 0.035 185 / .36)); }
+.dark .scenic::before { background: linear-gradient(oklch(0.15 0.03 200 / .68), oklch(0.17 0.04 210 / .35) 52%, oklch(0.1 0.025 210 / .62)); }
+.scene-mist { background: radial-gradient(ellipse at 15% 90%, var(--color-primary-200), transparent 70%), linear-gradient(150deg, var(--ll-bg) 36%, oklch(.93 .055 70)); }
+.dark .scene-mist { background: radial-gradient(ellipse at 15% 90%, var(--color-primary-800), transparent 70%), linear-gradient(150deg, var(--ll-bg) 36%, oklch(.29 .035 50)); }
+.scene-plain { background-color: var(--ll-bg); }
+.scene-personal::before { background: linear-gradient(var(--ll-bg), transparent 55%, oklch(.17 .03 185 / .5)); }
+.swatch { width: 46px; height: 30px; border: 1px solid var(--ll-border); border-radius: 6px; overflow: hidden; }
+.swatch img { width: 100%; height: 100%; object-fit: cover; }
+.topbar, .topbar h1, .topbar nav, .topbar nav > a, .topbar nav > button, .stage, .sites > a, .dock, .dock button, .pages { display: flex; align-items: center; }
+.topbar { justify-content: space-between; gap: 8px; padding: 26px 3vw; }
+.topbar h1 { gap: 10px; font-size: 20px; font-weight: 670; letter-spacing: -.045em; }
+.identity { min-width: 0; display: flex; align-items: center; gap: 20px; }
+.identity h1 { flex-shrink: 0; }
+.identity h1::after { content: ''; height: 18px; width: 1px; background: currentColor; opacity: .18; margin-left: 18px; }
+.topbar nav { flex-shrink: 0; gap: 8px; font-size: 14px; font-weight: 550; }
+.topbar nav > a, .topbar nav > button { min-height: 38px; justify-content: center; gap: 7px; padding-inline: 11px; border-radius: 20px; transition: background-color var(--ll-ease); }
+.topbar nav :deep(.iconify) { font-size: 18px; }
+.topbar nav > :is(button, a):hover { background: color-mix(in oklch, currentColor 9%, transparent); }
+.topbar nav i { width: 1px; height: 18px; background: currentColor; opacity: .18; margin: 0 5px; }
+.topbar nav .sign-in { padding-inline: 17px; margin-left: 6px; background: color-mix(in oklch, var(--ll-surface) 68%, transparent); border: 1px solid color-mix(in oklch, var(--ll-surface) 42%, transparent); }
+.stage { flex: 1; flex-direction: column; padding: max(32px, calc(19svh - 90px)) 24px 44px; }
+.clock { text-align: center; margin-bottom: clamp(30px, 5svh, 58px); min-height: 140px; color: var(--color-primary-950); }
+.dark .clock { color: var(--ll-text); }
+.clock time { display: block; margin-bottom: 8px; font-size: 104px; font-weight: 410; letter-spacing: -.065em; line-height: 1.03; font-variant-numeric: tabular-nums; }
+.shortcuts { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; width: min(100%, 730px); margin-top: clamp(34px, 6svh, 64px); touch-action: pan-y; }
+.sites { display: flex; flex-wrap: wrap; justify-content: center; row-gap: 20px; width: 100%; animation: reveal var(--ll-ease); }
+.sites > * { width: 12.5%; min-width: 0; flex-direction: column; gap: 11px; border-radius: 16px; }
+.tile { width: 58px; height: 58px; display: grid; place-items: center; background: oklch(.992 .002 180); color: var(--color-primary-800); border-radius: 18px; box-shadow: 0 4px 14px oklch(.16 .04 195 / .12); font-size: 31px; transition: transform var(--ll-ease), box-shadow var(--ll-ease); }
+.add .tile { font-size: 26px; background: color-mix(in oklch, var(--ll-surface) 74%, transparent); color: var(--ll-text); }
+.sites a:hover .tile { transform: translateY(-4px); box-shadow: 0 8px 20px oklch(.16 .04 195 / .2); }
+.sites a:active .tile { transform: scale(.96); }
+.label { padding-inline: 6px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; font-weight: 550; }
+.scenic .label, .scenic .saying { color: oklch(.995 .003 180); text-shadow: 0 1px 4px oklch(.08 .022 185 / .9), 0 1px 14px oklch(.1 .03 185 / .8); }
+.pages, .load-error { margin-top: 18px; background: var(--ll-surface); padding: 4px 10px; gap: 10px; border-radius: 24px; font-size: 13px; }
+.pages button { display: grid; place-items: center; padding: 6px; }
+.pages button:disabled { opacity: .35; }
+.load-error button { color: var(--ll-accent); }
+footer { display: grid; justify-items: center; position: relative; flex-shrink: 0; padding: 0 24px max(28px, env(safe-area-inset-bottom)); }
+.dock { max-width: min(100%, 680px); overflow: auto; scrollbar-width: none; gap: 4px; padding: 6px; border-radius: 24px; background: color-mix(in oklch, var(--ll-surface) 91%, transparent); border: 1px solid color-mix(in oklch, var(--ll-surface) 65%, transparent); box-shadow: var(--ll-shadow); }
+.dock button { gap: 7px; padding: 12px 18px; border-radius: 18px; font-size: 14px; font-weight: 500; white-space: nowrap; transition: color var(--ll-ease), background var(--ll-ease); }
+.dock button span:not(.iconify) { overflow: hidden; text-overflow: ellipsis; max-width: 120px; }
+.dock button :deep(.iconify) { font-size: 17px; flex-shrink: 0; }
+.dock button:hover { background: var(--ll-subtle); }
+.dock button[aria-pressed=true] { color: var(--ui-text-inverted); background: var(--ll-accent); }
+.saying, .customize { position: absolute; bottom: max(32px, env(safe-area-inset-bottom)); }
+.saying { left: 3vw; display: flex; align-items: center; max-width: calc(47vw - 360px); font-size: 13px; }
+.saying-text { display: flex; gap: 6px; align-items: center; min-width: 0; min-height: 40px; text-align: start; }
+.saying-text span:first-child { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.refresh-saying { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; }
+.refresh-saying:hover, .refresh-saying:focus-visible { background: color-mix(in oklch, currentColor 12%, transparent); }
+.refresh-saying:disabled { opacity: .65; cursor: wait; }
+.scenic .saying :deep(.iconify) { filter: drop-shadow(0 1px 3px oklch(.08 .022 185 / .8)); }
+.customize { display: grid; place-items: center; right: 3vw; width: 40px; height: 40px; border-radius: 50%; font-size: 19px; background: color-mix(in oklch, var(--ll-surface) 80%, transparent); }
+.customize:hover { background: var(--ll-surface); }
+@keyframes reveal { from { transform: translateY(4px); opacity: .35; } }
+@media (max-width: 1120px) {
+  .saying { position: static; max-width: 80vw; margin-top: 8px; }
+  .dock { max-width: 78vw; }
+}
+@media (max-width: 740px) {
+  .topbar { padding: 18px 16px; }
+  .topbar h1 { font-size: 17px; gap: 7px; }
+  .topbar h1 img { width: 31px; height: 31px; }
+  .topbar nav { gap: 0; font-size: 13px; }
+  .topbar nav > a, .topbar nav > button { padding-inline: 8px; }
+  .topbar nav i, .topbar .nav-label { display: none; }
+  .topbar nav .sign-in { padding-inline: 12px; margin-left: 4px; min-height: 34px; }
+  .topbar .sign-in :deep(.iconify) { display: none; }
+  .clock { min-height: 109px; margin-bottom: 30px; }
+  .clock time { font-size: 76px; margin-bottom: 6px; }
+  .identity { gap: 6px; }
+  .identity h1::after { display: none; }
+  .stage { padding: max(30px, calc(16svh - 74px)) 18px 48px; }
+  .shortcuts { margin-top: 38px; max-width: 400px; }
+  .sites { row-gap: 24px; }
+  .sites > * { width: 25%; gap: 8px; }
+  .tile { width: 53px; height: 53px; font-size: 27px; border-radius: 16px; }
+  .label { font-size: 12px; }
+  footer { padding-inline: 10px; }
+  .dock { max-width: calc(100vw - 28px); border-radius: 20px; padding: 4px; gap: 1px; }
+  .dock button { flex-direction: column; min-width: min(17vw, 72px); gap: 4px; font-size: 11px; padding: 8px; border-radius: 16px; }
+  .dock button span:not(.iconify) { max-width: 62px; }
+  .saying { max-width: calc(100vw - 32px); }
+  .customize { right: 12px; bottom: calc(100% + 12px); width: 34px; height: 34px; font-size: 16px; }
+  .wallpaper { object-position: 54% center; }
+}
+@media (max-width: 580px) {
+  .topbar h1 span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@media (max-width: 390px) {
+  .topbar { padding-inline: 10px; }
+  .topbar h1 { font-size: 15px; }
+  .topbar nav > a, .topbar nav > button { padding-inline: 6px; }
+  .topbar h1 img { width: 26px; height: 26px; }
+}
+@media (max-height: 700px) {
+  .stage { padding-top: 18px; }
+  .clock time { font-size: 68px; }
+  .clock { min-height: 100px; margin-bottom: 24px; }
+}
+.dense .stage { padding-block: clamp(12px, 32svh - 232px, 120px) 24px; }
+.dense .clock { min-height: 0; margin-bottom: clamp(20px, 4svh - 10px, 36px); }
+.dense .clock time { font-size: 84px; margin-bottom: 0; }
+.dense .shortcuts { margin-top: clamp(24px, 6svh - 20px, 44px); }
+.dense .sites { justify-content: flex-start; row-gap: 16px; }
+.dense .sites > a { gap: 8px; }
+.dense .pages { margin-top: 14px; }
+@media (max-width: 1120px), (max-height: 820px) {
+  .dense .topbar { padding-block: 16px; }
+  .dense .clock time { font-size: 68px; }
+  .dense .stage { padding-bottom: 16px; }
+}
+@media (max-width: 740px) {
+  .dense .stage { padding-bottom: 52px; }
+  .dense .clock time { font-size: 62px; }
+  .dense .sites { row-gap: 14px; }
+  .dense .sites > a { gap: 6px; }
+}
 </style>

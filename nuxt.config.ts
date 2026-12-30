@@ -5,6 +5,9 @@ export default defineNuxtConfig({
 
   modules: ['@nuxt/ui', '@vueuse/nuxt', '@nuxtjs/color-mode'],
 
+  // Private views rely on browser session storage. The API enforces authorization.
+  routeRules: { '/admin': { ssr: false }, '/admin/**': { ssr: false } },
+
   css: ['~/assets/css/index.css', '~/assets/css/font.css'],
 
   // 自定义 Nuxt UI 主题

@@ -2,17 +2,14 @@
   <div class="hotboard-container">
     <!-- 平台选择 -->
     <div class="mb-6">
-      <div class="flex items-center justify-between mb-3">
-        <h3 class="text-sm font-medium text-gray-700 dark:text-gray-300">选择平台</h3>
-        <span class="text-xs text-gray-500">{{ activePlatforms.length }} 个平台</span>
-      </div>
-      <div class="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-hide">
+      <div class="flex items-center gap-2 overflow-x-auto pb-2" role="group" aria-label="热榜平台">
         <UButton
           v-for="platform in activePlatforms"
           :key="platform"
           size="sm"
           :variant="currentType === platform ? 'solid' : 'ghost'"
           :color="currentType === platform ? 'primary' : 'neutral'"
+          :aria-pressed="currentType === platform"
           class="whitespace-nowrap flex-shrink-0"
           @click="handleSwitchPlatform(platform)"
         >
@@ -25,11 +22,8 @@
     </div>
 
     <!-- 加载中 -->
-    <div v-if="loading[currentType]" class="flex items-center justify-center py-20">
-      <div class="text-center">
-        <UIcon name="i-mdi-loading" class="animate-spin text-5xl text-primary mb-4" />
-        <p class="text-gray-500">加载中...</p>
-      </div>
+    <div v-if="!ready || loading[currentType]" class="hotboard-loading" aria-label="正在加载热点榜" aria-busy="true">
+      <div v-for="n in 8" :key="n" class="link-skeleton"></div>
     </div>
 
     <!-- 热榜数据 -->
@@ -43,11 +37,11 @@
               {{ getPlatformInfo(currentType)?.name || currentType }}
             </h3>
             <p class="text-xs text-gray-500">
-              更新时间：{{ currentData.update_time }}
+              更新于 {{ new Date(currentData.update_time).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) }}
             </p>
           </div>
         </div>
-        <UButton size="sm" @click="handleRefresh">
+        <UButton size="sm" color="neutral" variant="outline" :loading="loading[currentType]" @click="handleRefresh">
           <template #leading>
             <UIcon name="i-mdi-refresh" />
           </template>
@@ -56,14 +50,13 @@
       </div>
 
       <!-- 热榜列表 -->
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <p v-if="!displayList.length" class="empty-state">该平台暂无热点</p>
+      <div class="hotboard-rows">
         <div
           v-for="(item, index) in displayList"
           :key="index"
-          class="group relative flex items-start gap-3 p-4 rounded-xl border transition-all duration-200"
-          :class="item.blockedBy
-            ? 'border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60 cursor-default'
-            : 'border-gray-200 dark:border-gray-700 hover:border-primary hover:shadow-md'"
+          class="hotboard-row group relative flex items-start gap-3"
+          :class="{ 'hotboard-blocked': item.blockedBy }"
         >
           <!-- 非屏蔽条目：整卡为链接 -->
           <a
@@ -77,18 +70,14 @@
 
           <!-- 排名徽章（主题色） -->
           <div
-            class="relative z-10 flex-shrink-0 w-9 h-9 flex items-center justify-center rounded-lg font-bold text-sm shadow-sm"
-            :class="{
-              'bg-gradient-to-br from-primary-500 to-primary-600 text-white': index < 3,
-              'bg-gradient-to-br from-secondary-400 to-secondary-500 text-white': index >= 3 && index < 10,
-              'bg-secondary-100 dark:bg-secondary-800 text-secondary-600 dark:text-secondary-300': index >= 10
-            }"
+            class="hotboard-rank pointer-events-none relative z-10 flex-shrink-0"
+            :class="{ 'hotboard-rank-leading': index < 3 }"
           >
             {{ index + 1 }}
           </div>
 
           <!-- 内容区域 -->
-          <div class="relative z-10 flex-1 min-w-0">
+          <div class="pointer-events-none relative z-10 flex-1 min-w-0">
             <h4
               class="text-sm font-medium line-clamp-2 leading-snug mb-2 transition-colors"
               :class="item.blockedBy
@@ -98,14 +87,15 @@
               {{ item.blockedBy ? BLOCKED_PLACEHOLDER : item.title }}
             </h4>
             <div v-if="item.hot && !item.blockedBy" class="flex items-center gap-1 text-xs">
-              <UIcon name="i-mdi-fire" class="text-red-500" />
-              <span class="text-red-500 font-medium">{{ item.hot }}</span>
+              <UIcon name="i-mdi-trending-up" class="text-muted" />
+              <span class="text-muted">{{ item.hot }}</span>
             </div>
           </div>
 
           <!-- 屏蔽按钮（悬停出现） -->
           <UButton
-            class="relative z-10 flex-shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity mt-0.5"
+            v-if="isLoggedIn"
+            class="hotboard-block relative z-10 flex-shrink-0 transition-opacity mt-0.5"
             size="xs"
             color="neutral"
             variant="ghost"
@@ -136,7 +126,7 @@
     </div>
 
     <!-- 新增屏蔽关键词弹窗 -->
-    <UModal v-model:open="showBlockModal" title="新增屏蔽关键词">
+    <UModal v-model:open="showBlockModal" title="新增屏蔽关键词" description="在所有热榜隐藏匹配标题。">
       <template #body>
         <form class="space-y-4" @submit.prevent="confirmBlock">
           <p class="text-sm text-gray-600 dark:text-gray-400">
@@ -179,6 +169,8 @@ const {
 } = useHotboard()
 
 const MAX_KEYWORD_LENGTH = 50
+const { isLoggedIn } = useAuth()
+const ready = ref(false)
 
 // Props
 interface Props {
@@ -202,7 +194,8 @@ const currentData = computed(() => {
 // 应用屏蔽关键词后的展示列表
 const displayList = computed(() => {
   if (!currentData.value) return []
-  return maskItems(currentData.value.list.slice(0, 30))
+  const items: MaskedHotboardItem[] = currentData.value.list.slice(0, 30)
+  return isLoggedIn.value ? maskItems(items) : items
 })
 
 // 屏蔽弹窗状态
@@ -256,35 +249,31 @@ const confirmBlock = async () => {
 // 切换平台
 const handleSwitchPlatform = async (type: string) => {
   currentType.value = type
-  // 如果没有缓存数据，则加载
-  if (!hotboardCache.value[type]) {
-    await fetchHotboard(type)
-  }
+  if (!loading.value[type]) await fetchHotboard(type)
 }
 
 // 刷新当前平台
 const handleRefresh = async () => {
-  await fetchHotboard(currentType.value)
+  await fetchHotboard(currentType.value, true)
 }
 
 // 初始化：加载屏蔽关键词与默认平台数据
 onMounted(async () => {
-  await fetchBlockedKeywords()
-  if (!hotboardCache.value[currentType.value]) {
-    fetchHotboard(currentType.value)
-  }
+  await Promise.all([fetchBlockedKeywords(), fetchHotboard(currentType.value)])
+  ready.value = true
 })
 </script>
 
 <style scoped>
-/* 隐藏滚动条但保持滚动功能 */
-.scrollbar-hide {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-
-.scrollbar-hide::-webkit-scrollbar {
-  display: none;
-}
+.hotboard-container { min-width: 0; }
+.hotboard-row { padding: 18px 2px; border-bottom: 1px solid var(--ll-border); }
+.hotboard-row:hover { background: var(--ll-subtle); }
+.hotboard-row > a { border-radius: 6px; }
+.hotboard-rank { width: 28px; padding-top: 1px; font-size: 14px; font-variant-numeric: tabular-nums; color: var(--ll-muted); text-align: center; }
+.hotboard-rank-leading { color: var(--ll-accent); font-weight: 700; }
+:deep(.hotboard-block) { opacity: 0; }
+.hotboard-row:hover :deep(.hotboard-block), .hotboard-row:focus-within :deep(.hotboard-block) { opacity: 1; }
+.hotboard-blocked { background: var(--ll-subtle); }
+@media (hover: none) { :deep(.hotboard-block) { opacity: 1; } }
 </style>
 

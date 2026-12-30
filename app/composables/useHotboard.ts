@@ -149,12 +149,12 @@ export const useHotboard = () => {
   /**
    * 获取指定平台的热榜数据
    */
-  const fetchHotboard = async (type: string): Promise<HotboardData | null> => {
+  const fetchHotboard = async (type: string, refresh = false): Promise<HotboardData | null> => {
     // 检查缓存（10分钟有效期）
     const cached = hotboardCache.value[type]
     const tenMinutes = 10 * 60 * 1000
     
-    if (cached && Date.now() - cached.timestamp < tenMinutes) {
+    if (!refresh && cached && Date.now() - cached.timestamp < tenMinutes) {
       return cached.data
     }
 
